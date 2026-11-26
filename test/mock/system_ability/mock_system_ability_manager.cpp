@@ -23,6 +23,7 @@ namespace OHOS {
 static bool g_saMgrNull = false;
 static bool g_bundleMgrRemoteNull = false;
 static sptr<IRemoteObject> g_mockBundleMgrRemoteObj = nullptr;
+static sptr<ISystemAbilityLoadCallback> g_capturedLoadCallback = nullptr;
 
 void SetMockSaMgrNull(bool isNull)
 {
@@ -123,6 +124,9 @@ public:
     int32_t LoadSystemAbility(int32_t systemAbilityId,
         const sptr<ISystemAbilityLoadCallback> &callback) override
     {
+        // Keep the callback for tests: samgr would notify it asynchronously
+        // once the SA is up; a test replays that via the captured sptr.
+        g_capturedLoadCallback = callback;
         return 0;
     }
 
@@ -235,6 +239,17 @@ void ResetMockSystemAbilityManager()
     g_mockBundleMgrRemoteObj = nullptr;
     g_saMgrNull = false;
     g_bundleMgrRemoteNull = false;
+    g_capturedLoadCallback = nullptr;
+}
+
+sptr<ISystemAbilityLoadCallback> GetCapturedLoadSystemAbilityCallback()
+{
+    return g_capturedLoadCallback;
+}
+
+void ResetCapturedLoadSystemAbilityCallback()
+{
+    g_capturedLoadCallback = nullptr;
 }
 
 sptr<ISystemAbilityManager> SystemAbilityManagerClient::GetSystemAbilityManager()

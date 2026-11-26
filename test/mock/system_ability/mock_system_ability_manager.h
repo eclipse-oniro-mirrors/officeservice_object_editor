@@ -17,6 +17,7 @@
 #define MOCK_SYSTEM_ABILITY_MANAGER_H
 
 #include "iremote_object.h"
+#include "if_system_ability_manager.h"
 
 namespace OHOS {
 
@@ -25,6 +26,13 @@ void SetMockBundleMgrRemoteNull(bool isNull);
 void SetMockBundleMgrRemoteObj(const sptr<IRemoteObject> &obj);
 void InitMockSystemAbilityManager();
 void ResetMockSystemAbilityManager();
+
+// Capture knob for async-load tests: StubSystemAbilityManager::LoadSystemAbility
+// stores the callback it receives here instead of dropping it, so a test can
+// trigger the load success/fail notification once the client has actually
+// entered the load path.
+sptr<ISystemAbilityLoadCallback> GetCapturedLoadSystemAbilityCallback();
+void ResetCapturedLoadSystemAbilityCallback();
 
 } // namespace OHOS
 

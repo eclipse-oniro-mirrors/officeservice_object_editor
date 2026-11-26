@@ -117,6 +117,8 @@ void ObjectEditorAbilityListener::OnRemoveSystemAbility(int32_t systemAbilityId,
     }
 }
 
+// Requires the caller to hold proxyMutex_: it reads/writes oeSAProxy_ and
+// deathRecipient_ without taking any lock itself (bug11, CONC-20261008).
 sptr<IObjectEditorManager> ObjectEditorClient::GetObjectEditorProxy(const sptr<IRemoteObject> &object)
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
@@ -144,18 +146,25 @@ sptr<IObjectEditorManager> ObjectEditorClient::GetObjectEditorProxy(const sptr<I
 sptr<IObjectEditorManager> ObjectEditorClient::GetIObjectEditorManager()
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
-    std::lock_guard<std::mutex> lock(proxyMutex_);
-    SubscribeSystemAbility();
-    if (oeSAProxy_ != nullptr) {
-        return oeSAProxy_;
+    {
+        std::lock_guard<std::mutex> lock(proxyMutex_);
+        SubscribeSystemAbility();
+        if (oeSAProxy_ != nullptr) {
+            return oeSAProxy_;
+        }
     }
+    // Do NOT hold proxyMutex_ across the samgr calls and the wait below:
+    // LoadSystemAbilitySuccess publishes the proxy under proxyMutex_
+    // (bug11, CONC-20261008), so a waiter holding proxyMutex_ would block the
+    // load callback until LOAD_TIMEOUT_MS and then report a spurious failure.
     auto samgrProxy = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
     if (samgrProxy == nullptr) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::CLIENT, "get samgrProxy fail");
-        return oeSAProxy_;
+        return nullptr;
     }
     sptr<IRemoteObject> remoteObject = samgrProxy->CheckSystemAbility(OBJECT_EDITOR_SERVICE_SA_ID);
     if (remoteObject != nullptr) {
+        std::lock_guard<std::mutex> lock(proxyMutex_);
         return GetObjectEditorProxy(remoteObject);
     }
     sptr<ObjectEditorLoadCallback> loadCallback = new (std::nothrow) ObjectEditorLoadCallback();
@@ -174,6 +183,7 @@ sptr<IObjectEditorManager> ObjectEditorClient::GetIObjectEditorManager()
         return nullptr;
     }
     OBJECT_EDITOR_LOGI(ObjectEditorDomain::CLIENT, "load sa success");
+    std::lock_guard<std::mutex> lock(proxyMutex_);
     return oeSAProxy_;
 }
 
@@ -226,10 +236,21 @@ void ObjectEditorLoadCallback::OnLoadSystemAbilityFail(int32_t systemAbilityId)
 void ObjectEditorClient::LoadSystemAbilitySuccess(const sptr<IRemoteObject> &remoteObject)
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
+    {
+        // oeSAProxy_/deathRecipient_ are guarded by proxyMutex_, so the proxy
+        // must be published under proxyMutex_ (bug11, CONC-20261008: the old
+        // code ran GetObjectEditorProxy under loadMutex_, racing with
+        // OnRemoteDied/SARegCleanUp and tearing the sptr refcounts). Publishing
+        // the proxy BEFORE loadState_ guarantees a waiter woken by loadState_
+        // always sees the proxy.
+        std::lock_guard<std::mutex> proxyLock(proxyMutex_);
+        GetObjectEditorProxy(remoteObject);
+    }
     std::unique_lock<std::mutex> lock(loadMutex_);
     loadState_ = true;
-    GetObjectEditorProxy(remoteObject);
-    loadCond_.notify_one();
+    // notify_all: GetIObjectEditorManager waits without holding proxyMutex_,
+    // so several callers can be blocked on loadCond_ at the same time.
+    loadCond_.notify_all();
 }
 
 void ObjectEditorClient::LoadSystemAbilityFail()
