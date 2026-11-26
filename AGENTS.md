@@ -106,6 +106,7 @@ test/                      # unittest（40 套）+ fuzztest（18 个 NDK proxy f
 14. **同名源码双编译**: `object_editor_config.cpp`/`object_editor_document.cpp` 等同时编入 client .so（无 WITH_DLP）与 ndk .so（有）——修改需确认两处编译语义一致。
 15. **修改业务实现必须运行受影响测试套**（`test/unittest/<module>/` 对应 `ohos_unittest` target）；报告完成前给出已验证/未验证清单。
 16. **StreamImpl 并发纪律（FCT CONC-20261008 bug1）**：`StreamImpl` 全部可变状态由 `streamMutex_`（recursive）保护，所有公有方法全程持锁并检查 `closed_`；锁序单向 `Storage::mutex_ → streamMutex_ → StorageIO::ioMutex_`，禁止反向。`Storage::DeleteEntry`/`~Storage` 销毁 `Stream` 前必须先 `Close()` 排空在途操作；`GetStream(reuse=true)` 不得复用已关闭流。
+17. **Extension `objects` map 原子性（FCT CONC-20261008 bug10）**：`ceInstance_->objects` 上的"存在性检查 + 插入"必须在**同一把 `objectsMutex` 临界区**内完成（`CreateObject` 先锁外构造完对象再进单临界区）；禁止恢复 check→锁外→re-check+insert 双检模式。回滚 erase 必须校验 `iter->second == object` 身份，禁止按 documentId 盲擦。onAttach/onDetach 保持锁外调用。已知独立残余（TB2）：Close 的 erase 与 onDetach 调用之间窗口的回调顺序。
 
 **反模式**: 改 IDL 期望重新生成 stub（IDL 无人消费）· 按命令枚举推断 SA 行为（部分命令无 case 或空实现）· 在 `callbackMutex_` 锁内调用户回调 · detach 线程捕获 this · 绕过 `PrepareForDestroy` 强删分发中的 proxy · 把 OEID 当文件头 CLSID 读 · 后缀字符串直接拼 SQL · 客户端回调内做同步反向 IPC。
 

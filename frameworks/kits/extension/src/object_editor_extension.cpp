@@ -618,14 +618,15 @@ ErrCode ObjectEditorExtension::CreateObject(std::unique_ptr<ObjectEditorDocument
         return ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER;
     }
     std::string documentId = document->GetDocumentId();
-    {
-        std::lock_guard<std::mutex> lock(ceInstance_->objectsMutex);
-        auto iter = ceInstance_->objects.find(documentId);
-        if (iter != ceInstance_->objects.end()) {
-            OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "documentId already initial");
-            return ObjectorEditorExtensionErrCode::EXTENSION_DOCUMENT_ALREADY_INITIAL;
-        }
-    }
+    // Build the object fully before touching the shared map. Filling the
+    // fields only mutates this local shared_ptr, so no lock is needed, and
+    // building first allows the existence check and the insert below to
+    // share one critical section. The previous two-phase check left a
+    // lock-free gap between its two checks in which a concurrent
+    // Close(documentId) could erase the entry and fire onDetach; the second
+    // check then passed, this call re-inserted and fired onAttach after
+    // that onDetach, breaking the "close means gone" ordering
+    // (bug10, CONC-20261008).
     auto object = std::make_shared<struct ContentEmbed_Object>();
     if (object == nullptr) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "create object failed");
@@ -647,7 +648,7 @@ ErrCode ObjectEditorExtension::CreateObject(std::unique_ptr<ObjectEditorDocument
         std::lock_guard<std::mutex> lock(ceInstance_->objectsMutex);
         auto iter = ceInstance_->objects.find(documentId);
         if (iter != ceInstance_->objects.end()) {
-            OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "documentId already initial after re-lock");
+            OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "documentId already initial");
             return ObjectorEditorExtensionErrCode::EXTENSION_DOCUMENT_ALREADY_INITIAL;
         }
         ceInstance_->objects.insert({documentId, object});
@@ -666,8 +667,15 @@ ErrCode ObjectEditorExtension::CreateObject(std::unique_ptr<ObjectEditorDocument
         }
         if (object->onWriteToDataStreamFunc == nullptr) {
             OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "onWriteToDataStreamFunc is nullptr");
+            // Roll back only when the map still holds the object this call
+            // inserted: a concurrent Close may have erased it already, and a
+            // newer CreateObject may have re-inserted a different object
+            // under the same documentId, which must not be erased here.
             std::lock_guard<std::mutex> lock(ceInstance_->objectsMutex);
-            ceInstance_->objects.erase(documentId);
+            auto iter = ceInstance_->objects.find(documentId);
+            if (iter != ceInstance_->objects.end() && iter->second == object) {
+                ceInstance_->objects.erase(iter);
+            }
             return ObjectorEditorExtensionErrCode::EXTENSION_CALLBACK_NULL;
         }
         object->onWriteToDataStreamFunc(object.get());
