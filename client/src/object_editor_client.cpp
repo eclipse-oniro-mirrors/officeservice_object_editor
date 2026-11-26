@@ -56,6 +56,12 @@ IMPLEMENT_SINGLE_INSTANCE(ObjectEditorClient);
 void ObjectEditorClient::SubscribeSystemAbility()
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
+    // saStatusListener_ is guarded by listenerMutex_ (bug12, CONC-20261008):
+    // the old code relied on the caller's proxyMutex_ here, while
+    // UnsubscribeSystemAbility ran lock-free after SARegCleanUp had released
+    // proxyMutex_, so the two paths raced on the sptr. The whole function
+    // runs under listenerMutex_ to also keep the null-check + assign atomic.
+    std::lock_guard<std::mutex> lock(listenerMutex_);
     if (saStatusListener_ != nullptr) {
         OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "No duplicate subscribe");
         return;
@@ -80,6 +86,10 @@ void ObjectEditorClient::SubscribeSystemAbility()
 void ObjectEditorClient::UnsubscribeSystemAbility()
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
+    // saStatusListener_ is guarded by listenerMutex_ (bug12, CONC-20261008):
+    // this runs lock-free from SARegCleanUp after its proxyMutex_ scope ends,
+    // and races the Subscribe path unless both take listenerMutex_.
+    std::lock_guard<std::mutex> lock(listenerMutex_);
     if (saStatusListener_ == nullptr) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::CLIENT, "listener is null");
         return;
@@ -146,9 +156,12 @@ sptr<IObjectEditorManager> ObjectEditorClient::GetObjectEditorProxy(const sptr<I
 sptr<IObjectEditorManager> ObjectEditorClient::GetIObjectEditorManager()
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::CLIENT, "in");
+    // SubscribeSystemAbility locks listenerMutex_ itself; call it OUTSIDE the
+    // proxyMutex_ scope so the two mutexes are never nested and proxyMutex_ is
+    // not held across the samgr subscribe call (bug12, CONC-20261008).
+    SubscribeSystemAbility();
     {
         std::lock_guard<std::mutex> lock(proxyMutex_);
-        SubscribeSystemAbility();
         if (oeSAProxy_ != nullptr) {
             return oeSAProxy_;
         }

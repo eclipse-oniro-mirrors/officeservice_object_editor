@@ -116,6 +116,7 @@ sptr<ISystemAbilityManager> MockGetSystemAbilityManager()
 // bug11 (CONC-20261008) regression-test constants and helpers.
 constexpr int32_t TEST_LOAD_CALLBACK_WAIT_MS = 3000; // bound for samgr callback capture
 constexpr int32_t TEST_LOAD_DIED_ROUNDS = 100;       // concurrent load/die stress rounds
+constexpr int32_t TEST_LISTENER_RACE_ROUNDS = 200;   // bug12 subscribe/unsubscribe stress rounds
 
 // A proxy-looking remote for GetObjectEditorProxy: iface_cast resolves the
 // broker through BrokerRegistration (the proxy registers itself), so only the
@@ -168,6 +169,31 @@ HWTEST_F(ObjectEditorClientTest, SubscribeSystemAbility_003, TestSize.Level1)
 }
 
 /**
+ * @tc.name SubscribeSystemAbility_004
+ * @tc.desc Test concurrent SubscribeSystemAbility and UnsubscribeSystemAbility keep listener consistent (bug12)
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorClientTest, SubscribeSystemAbility_004, TestSize.Level1)
+{
+    InitMockSystemAbilityManager();
+    for (int32_t i = 0; i < TEST_LISTENER_RACE_ROUNDS; ++i) {
+        std::thread subscriber([this]() { client_->SubscribeSystemAbility(); });
+        std::thread unsubscriber([this]() { client_->UnsubscribeSystemAbility(); });
+        subscriber.join();
+        unsubscriber.join();
+    }
+    // After the hammer, the listener state must follow single-threaded
+    // operations deterministically: subscribe keeps it (mock returns ERR_OK),
+    // unsubscribe clears it. Pre-fix the two paths raced on the sptr without
+    // any common lock (bug12, CONC-20261008).
+    client_->SubscribeSystemAbility();
+    EXPECT_NE(client_->saStatusListener_, nullptr);
+    client_->UnsubscribeSystemAbility();
+    EXPECT_EQ(client_->saStatusListener_, nullptr);
+    ResetMockSystemAbilityManager();
+}
+
+/**
  * @tc.name UnsubscribeSystemAbility_001
  * @tc.desc Test UnsubscribeSystemAbility method
  * @tc.type FUNC
@@ -203,6 +229,31 @@ HWTEST_F(ObjectEditorClientTest, UnsubscribeSystemAbility_003, TestSize.Level1)
     stub.set(ADDR(&SystemAbilityManagerClient::GetSystemAbilityManager), MockGetSystemAbilityManager);
     client_->UnsubscribeSystemAbility();
     EXPECT_NE(client_->saStatusListener_, nullptr);
+}
+
+/**
+ * @tc.name UnsubscribeSystemAbility_004
+ * @tc.desc Test concurrent SubscribeSystemAbility and SARegCleanUp keep listener consistent (bug12)
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorClientTest, UnsubscribeSystemAbility_004, TestSize.Level1)
+{
+    InitMockSystemAbilityManager();
+    // Mirrors the SA-removal interleaving: the samgr status-callback thread
+    // runs OnRemoveSystemAbility -> SARegCleanUp, whose UnsubscribeSystemAbility
+    // call happens after the proxyMutex_ scope ends, racing the caller thread's
+    // SubscribeSystemAbility.
+    for (int32_t i = 0; i < TEST_LISTENER_RACE_ROUNDS; ++i) {
+        std::thread subscriber([this]() { client_->SubscribeSystemAbility(); });
+        std::thread cleaner([this]() { client_->SARegCleanUp(); });
+        subscriber.join();
+        cleaner.join();
+    }
+    client_->SubscribeSystemAbility();
+    EXPECT_NE(client_->saStatusListener_, nullptr);
+    client_->SARegCleanUp();
+    EXPECT_EQ(client_->saStatusListener_, nullptr);
+    ResetMockSystemAbilityManager();
 }
 
 /**
@@ -379,12 +430,12 @@ HWTEST_F(ObjectEditorClientTest, LoadSystemAbilitySuccess_002, TestSize.Level1)
 {
     client_->InitLoadState();
     std::atomic<int32_t> woke = 0;
-    std::thread waiter1([&]() {
+    std::thread waiter1([this, &woke]() {
         if (client_->WaitLoadStateChange()) {
             woke.fetch_add(1);
         }
     });
-    std::thread waiter2([&]() {
+    std::thread waiter2([this, &woke]() {
         if (client_->WaitLoadStateChange()) {
             woke.fetch_add(1);
         }
@@ -407,8 +458,8 @@ HWTEST_F(ObjectEditorClientTest, LoadSystemAbilitySuccess_003, TestSize.Level1)
 {
     sptr<MockIRemoteObject> remote = MakeManagerRemote();
     for (int32_t i = 0; i < TEST_LOAD_DIED_ROUNDS; ++i) {
-        std::thread loader([&]() { client_->LoadSystemAbilitySuccess(remote); });
-        std::thread dier([&]() { client_->OnRemoteDied(remote); });
+        std::thread loader([this, &remote]() { client_->LoadSystemAbilitySuccess(remote); });
+        std::thread dier([this, &remote]() { client_->OnRemoteDied(remote); });
         loader.join();
         dier.join();
     }
@@ -470,7 +521,7 @@ HWTEST_F(ObjectEditorClientTest, GetIObjectEditorManager_002, TestSize.Level1)
     ResetCapturedLoadSystemAbilityCallback();
     sptr<MockIRemoteObject> remote = MakeManagerRemote();
     sptr<IObjectEditorManager> result = nullptr;
-    std::thread caller([&]() { result = client_->GetIObjectEditorManager(); });
+    std::thread caller([this, &result]() { result = client_->GetIObjectEditorManager(); });
     // Wait until the client handed its load callback to samgr; firing the
     // publish earlier would let InitLoadState race the notification.
     int32_t waitedMs = 0;
@@ -479,7 +530,7 @@ HWTEST_F(ObjectEditorClientTest, GetIObjectEditorManager_002, TestSize.Level1)
         ++waitedMs;
     }
     // Replay samgr's load-callback thread: publish the proxy, then notify.
-    std::thread loader([&]() { client_->LoadSystemAbilitySuccess(remote); });
+    std::thread loader([this, &remote]() { client_->LoadSystemAbilitySuccess(remote); });
     caller.join();
     loader.join();
     // The caller reached the load path...
@@ -488,6 +539,34 @@ HWTEST_F(ObjectEditorClientTest, GetIObjectEditorManager_002, TestSize.Level1)
     // proxyMutex_ and no spurious nullptr (both would regress bug11's fix).
     EXPECT_NE(result, nullptr);
     ResetCapturedLoadSystemAbilityCallback();
+    ResetMockSystemAbilityManager();
+}
+
+/**
+ * @tc.name GetIObjectEditorManager_003
+ * @tc.desc Test GetIObjectEditorManager races UnsubscribeSystemAbility without deadlock (bug12)
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorClientTest, GetIObjectEditorManager_003, TestSize.Level1)
+{
+    InitMockSystemAbilityManager();
+    client_->oeSAProxy_ = sptr<IObjectEditorManager>((IObjectEditorManager*)new MockObjectEditorManagerStub());
+    std::atomic<int32_t> succeeded = 0;
+    for (int32_t i = 0; i < TEST_LISTENER_RACE_ROUNDS; ++i) {
+        std::thread caller([this, &succeeded]() {
+            if (client_->GetIObjectEditorManager() != nullptr) {
+                succeeded.fetch_add(1);
+            }
+        });
+        std::thread unsubscriber([this]() { client_->UnsubscribeSystemAbility(); });
+        caller.join();
+        unsubscriber.join();
+    }
+    // The pre-set proxy keeps every call on the fast path, so each one must
+    // return non-null; this exercises the production entry (hoisted
+    // SubscribeSystemAbility under listenerMutex_ + proxyMutex_ fast check)
+    // against the unsubscribe path and hangs on any lock-order regression.
+    EXPECT_EQ(succeeded.load(), TEST_LISTENER_RACE_ROUNDS);
     ResetMockSystemAbilityManager();
 }
 

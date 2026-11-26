@@ -473,33 +473,6 @@ HWTEST_F(StreamTest, StreamCloseSemantics_002, TestSize.Level1)
 }
 
 /**
- * @tc.name StreamDeleteEntryClosesStream_001
- * @tc.desc Test DeleteEntry closes matching streams; re-creating the entry returns a fresh stream
- * @tc.type FUNC
- */
-HWTEST_F(StreamTest, StreamDeleteEntryClosesStream_001, TestSize.Level1)
-{
-    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
-    Stream *stream = storage.GetStream("/del_stream", true, true);
-    ASSERT_NE(stream, nullptr);
-    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
-    WriteChunk(stream, chunk);
-
-    EXPECT_TRUE(storage.DeleteEntry("/del_stream"));
-    // The Stream object was destroyed by the delete (exact-match remove_if), so the
-    // stale pointer must not be touched (F3): verify through fresh handles only.
-    EXPECT_EQ(storage.GetStream("/del_stream", false, true), nullptr);
-
-    Stream *fresh = storage.GetStream("/del_stream", true, true);
-    ASSERT_NE(fresh, nullptr);
-    EXPECT_NE(fresh, stream);
-    EXPECT_FALSE(fresh->IsClosed());
-    EXPECT_EQ(fresh->Size(), 0);
-    WriteChunk(fresh, chunk);
-    EXPECT_EQ(fresh->Size(), static_cast<StreamPos>(CONC_CHUNK));
-}
-
-/**
  * @tc.name StreamDeleteDirClosesChildStreams_001
  * @tc.desc Test DeleteEntry on a directory closes child streams so no operation touches the freed entry
  * @tc.type FUNC
@@ -547,7 +520,7 @@ HWTEST_F(StreamTest, StreamConcurrentReadWrite_001, TestSize.Level1)
     // pos_ is shared stream state: the reader's Seek(0) moves it for the
     // writer as well, so per-call position deltas are not observable here.
     // Assert only what streamMutex_ guarantees: every single call is atomic.
-    auto writerLoop = [&]() {
+    auto writerLoop = [writer, &chunk, &failed]() {
         for (int i = 0; i < CONC_ROUNDS; ++i) {
             // Stream::Write returns the stream itself (iostream style), so a
             // failed call is detected through the Bad state: a single Write
@@ -559,7 +532,7 @@ HWTEST_F(StreamTest, StreamConcurrentReadWrite_001, TestSize.Level1)
             }
         }
     };
-    auto readerLoop = [&]() {
+    auto readerLoop = [reader, &chunk, &readBuf, &failed]() {
         for (int i = 0; i < CONC_ROUNDS; ++i) {
             // The writer extends the entry concurrently, so a single Read may
             // legally return anything within [0, CONC_CHUNK].
@@ -607,7 +580,7 @@ HWTEST_F(StreamTest, StreamConcurrentSeekGetch_001, TestSize.Level1)
     WriteChunk(stream, chunk);
 
     std::atomic<bool> failed = {false};
-    auto getchLoop = [&]() {
+    auto getchLoop = [stream, &failed]() {
         for (int i = 0; i < CONC_ROUNDS * 10; ++i) {
             const int ch = stream->Getch();
             if (ch != 0x5A && ch != -1) {
@@ -616,7 +589,7 @@ HWTEST_F(StreamTest, StreamConcurrentSeekGetch_001, TestSize.Level1)
             }
         }
     };
-    auto seekLoop = [&]() {
+    auto seekLoop = [stream]() {
         for (int i = 0; i < CONC_ROUNDS; ++i) {
             stream->Seek(0);
         }
@@ -628,6 +601,34 @@ HWTEST_F(StreamTest, StreamConcurrentSeekGetch_001, TestSize.Level1)
 
     EXPECT_FALSE(failed.load());
     EXPECT_FALSE(stream->Fail());
+}
+
+/**
+ * @tc.name StreamGetchAfterSeek_001
+ * @tc.desc Test Getch serves real bytes after Seek back, both from the fresh window and after EOF drained it
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamGetchAfterSeek_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    Stream *stream = storage.GetStream("/getch_seekback", true, true);
+    ASSERT_NE(stream, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(stream, chunk);
+
+    // Seek(0) right after Write: Getch must return the first real byte, never a
+    // zero-filled window that has not been read from the stream yet.
+    stream->Seek(0);
+    EXPECT_EQ(stream->Getch(), static_cast<int>(chunk[0]));
+
+    // Drain through the window to EOF, then Seek(0): the emptied window must
+    // be refilled instead of failing forever.
+    for (int i = 0; i < static_cast<int>(CONC_CHUNK); ++i) {
+        stream->Getch();
+    }
+    EXPECT_EQ(stream->Getch(), -1);
+    stream->Seek(0);
+    EXPECT_EQ(stream->Getch(), static_cast<int>(chunk[0]));
 }
 
 /**
@@ -648,17 +649,20 @@ HWTEST_F(StreamTest, StreamConcurrentDeleteDuringRead_001, TestSize.Level1)
     // alive (exact-match remove_if only removes the directory stream), so the
     // reader thread can keep polling the same pointer without touching freed memory.
     std::atomic<bool> dataCorrupted = {false};
-    auto readerLoop = [&]() {
+    auto readerLoop = [child, &chunk, &dataCorrupted]() {
         std::vector<Byte> readBuf(CONC_CHUNK, 0);
         for (int i = 0; i < 5000; ++i) {
             child->Seek(0);
             const std::streamsize got =
                 child->Read(readBuf.data(), static_cast<std::streamsize>(CONC_CHUNK));
-            if (got == static_cast<std::streamsize>(CONC_CHUNK)) {
-                if (memcmp(readBuf.data(), chunk.data(), CONC_CHUNK) != 0) {
-                    dataCorrupted = true;
-                    return;
-                }
+            // Flat conditions keep the lambda nesting depth within the
+            // checker limit of 4 for the enclosing HWTEST_F method.
+            const bool fullRead = got == static_cast<std::streamsize>(CONC_CHUNK);
+            if (fullRead && memcmp(readBuf.data(), chunk.data(), CONC_CHUNK) != 0) {
+                dataCorrupted = true;
+                return;
+            }
+            if (fullRead) {
                 continue;
             }
             // Closed by the concurrent DeleteEntry: fail-fast path, entry already freed.

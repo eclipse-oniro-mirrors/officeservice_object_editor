@@ -499,13 +499,13 @@ HWTEST_F(ObjectEditorExtensionTest, CreateObject_005, TestSize.Level1)
     sptr<IObjectEditorClientCallback> clientCb = nullptr;
     std::atomic<int32_t> okCount = {0};
     for (int i = 0; i < CREATE_CLOSE_STRESS_ROUNDS; ++i) {
-        std::thread creator([&]() {
+        std::thread creator([this, &documentId, &clientCb, &okCount]() {
             if (extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID) ==
                 ObjectorEditorExtensionErrCode::EXTENSION_OK) {
                 okCount.fetch_add(1);
             }
         });
-        std::thread closer([&]() {
+        std::thread closer([this, &documentId]() {
             bool isAllObjectsRemoved = false;
             extension_->Close(documentId, isAllObjectsRemoved, TEST_CALLER_TOKEN_ID);
         });

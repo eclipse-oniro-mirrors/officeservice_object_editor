@@ -82,8 +82,11 @@ void StreamImpl::Init()
 {
     pos_ = 0;
     cachePos_ = 0;
-    cacheSize_ = CACHE_SIZE;
-    cache_.assign(cacheSize_, 0);
+    // Pre-allocate the Getch window buffer but keep it invalid (cacheSize_ == 0):
+    // nothing in it has been read from the stream yet, so the first Getch must
+    // refill it via UpdateCache instead of serving zero-initialized bytes.
+    cacheSize_ = 0;
+    cache_.assign(CACHE_SIZE, 0);
     blocks_.clear();
     cachedStart_ = DIR_ENTRY_END;
     cachedUseBig_ = false;
@@ -384,11 +387,19 @@ void StreamImpl::UpdateCache()
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "cache is empty");
         return;
     }
-    if (cacheSize_ == 0) {
+    // The window geometry is driven by the buffer capacity, not by cacheSize_:
+    // cacheSize_ only records how many bytes of the window are currently valid
+    // (0 = empty window, e.g. before the first Getch or after an EOF read), so
+    // it must neither gate the refill nor drive the alignment modulo. The old
+    // cacheSize_-based math left the window permanently dead after EOF and
+    // misaligned after short reads.
+    const std::streamsize capacity = static_cast<std::streamsize>(cache_.size());
+    if (capacity == 0) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "capacity is 0");
         return;
     }
-    cachePos_ = pos_ - (pos_ % cacheSize_);
-    size_t bytes = static_cast<size_t>(cacheSize_);
+    cachePos_ = pos_ - (pos_ % capacity);
+    size_t bytes = static_cast<size_t>(capacity);
     const StreamPos entrySize = entry_->Size();
     const StreamPos cacheStart = cachePos_ < 0 ? 0 : static_cast<StreamPos>(cachePos_);
     const size_t cacheStartSz = static_cast<size_t>(cacheStart);
