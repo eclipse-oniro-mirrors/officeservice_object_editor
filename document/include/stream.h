@@ -19,6 +19,7 @@
 #include <fstream>
 #include <limits>
 #include <list>
+#include <mutex>
 #include <vector>
 
 #include "dirtree.h"
@@ -41,32 +42,52 @@ public:
     ~StreamImpl() = default;
 
 public:
+    // Mark this stream closed and wait for in-flight operations to finish.
+    // Every public method holds streamMutex_ for its whole duration, so once
+    // Close() returns no operation can be running or start touching entry_/io_,
+    // and later calls fail fast. Storage::DeleteEntry / ~Storage call Close()
+    // before destroying this object or the DirEntry, so a shared Stream*
+    // (GetStream reuse=true) can never race destruction or a dangling entry
+    // (FCT CONC-20261008 bug1).
+    void Close();
+    bool IsClosed() const
+    {
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+        return closed_;
+    }
     const std::string &Path() const
     {
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
         return !path_.empty() ? path_ : (entry_ ? entry_->Name() : nullPath);
     }
     StreamPos Size() const
     {
-        return (entry_) ? entry_->Size() : 0;
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+        return (!closed_ && entry_) ? entry_->Size() : 0;
     }
     std::streamsize Tell() const
     {
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
         return pos_;
     }
     bool Fail() const
     {
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
         return ((state_ & static_cast<unsigned int>(State::Bad)) != 0);
     }
     bool Eof() const
     {
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
         return ((state_ & static_cast<unsigned int>(State::Eof)) != 0);
     }
 
 public:
     void Seek(StreamPos pos)
     {
-        if (!entry_)
+        std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+        if (!entry_ || closed_) {
             return;
+        }
 
         if (pos > entry_->Size()) {
             state_ |= static_cast<unsigned int>(State::Eof);
@@ -121,6 +142,16 @@ private:
     std::streamsize cachePos_;
     unsigned int state_ = 0;
     const size_t MAX_ALLOWED_2G = 2LL * 1024 * 1024 * 1024;
+
+    // Serializes every mutable field above. Recursive because public methods
+    // re-enter other public methods (Read -> Read(Tell(), ...), Getch ->
+    // UpdateCache -> Read). Lock order is one-way and cycle-free:
+    // Storage::mutex_ -> streamMutex_ -> StorageIO::ioMutex_.
+    mutable std::recursive_mutex streamMutex_;
+    // Set under streamMutex_ by Close() and checked by every public method
+    // before it dereferences entry_/io_, so no operation runs against a
+    // DirEntry/StorageIO already released by Storage::DeleteEntry.
+    bool closed_ = false;
 
     StreamImpl();
     StreamImpl &operator=(const StreamImpl &);

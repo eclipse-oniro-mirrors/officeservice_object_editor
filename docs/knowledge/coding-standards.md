@@ -14,6 +14,7 @@
 - 本仓无 FFRT，线程一律 `std::thread`；新增长生命周期线程必须可 join（参考 `cleanThread_`、每连接 `timerThread_`）。**禁止新增 detach 线程**——现有 `TimerThreadStopSA` 的 detach + 捕获 `this` 是已知缺陷（SA 停止后线程仍可能存活并调 `UnloadSystemAbility`），不要复制该模式。
 - 客户端 `callbackMutex_` 纪律：锁内只做“取指针/查表/置分发标志”，**用户 C 回调必须在锁外执行**（`DispatchFlagGuard` 模式）；回调内调用会获取该锁的 API 会死锁（头文件注释明示）。
 - `ObjectEditorDocument` 模式：`docMutex_` 内拷贝 `shared_ptr<Storage>`，锁外做文件 I/O——防止 `RestoreStorage`/`RebuildAndFlush` 并发替换导致 use-after-free。修改文档对象的新方法沿用该模式。
+- `StreamImpl` 并发纪律（FCT CONC-20261008 bug1 修复）：`StreamImpl` 全部可变状态由 `streamMutex_`（`std::recursive_mutex`，必须递归：`Read→Read(Tell())`、`Getch→UpdateCache→Read` 内部重入）串行化，**所有公有方法（`Read/Write/Getch/Seek/Tell/Eof/Fail/Size/Path/ReadBufferUntilNull/Close/IsClosed`）全程持锁**。锁序单向：`Storage::mutex_ → StreamImpl::streamMutex_ → StorageIO::ioMutex_`，禁止反向。新增公有方法必须持锁并先检查 `closed_`；新增可变成员必须在锁内访问。`Storage::DeleteEntry`（含子目录前缀匹配）与 `~Storage` 在销毁 `Stream` 前必须先 `Close()`——排空在途操作并让后续调用快速失败；`GetStream(reuse=true)` 跳过已关闭流。残余项（独立跟踪的 F2/F3）：条目删除后悬垂 `Stream*` 的后续裸用、`reuse=false` 造出的多 `StreamImpl` 共享同一 `DirEntry` 的字段竞争。
 - 锁序注意：`OnAbilityConnectDone` 持 `extensionProxyMutex_` 时进入定时器锁，而 `TimerThreadStopExtension` 反向先取定时器锁再取 `extensionProxyMutex_`。改这两个文件前先画锁序图；`ResetStopSATimer` 的 notify 未持 `mutexTimer_`，靠 `wait_for` 超时兜底，勿据此假设唤醒即时。
 - `DirTree::current_` 是 Storage 级共享游标（`EnterDirectory/LeaveDirectory` 改全局当前目录）：遍历时必须用“保存-恢复路径”模式，禁止假设游标在多步操作间不被移动。
 

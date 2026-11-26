@@ -79,7 +79,7 @@ Cli --> Doc
 
 | 场景类别 | 方案设计 |
 |---|---|
-| 并发一致性 | SA 静态锁族（`connectionMapMutex_`、`extensionStopReasonMapMutex_`、`diversionMapMutex_` 为 shared_mutex）；客户端 `callbackMutex_` 保护回调注册表，**用户回调在锁外执行**；`ObjectEditorDocument::docMutex_`（recursive）先拷贝 `shared_ptr<Storage>` 再锁外 I/O |
+| 并发一致性 | SA 静态锁族（`connectionMapMutex_`、`extensionStopReasonMapMutex_`、`diversionMapMutex_` 为 shared_mutex）；客户端 `callbackMutex_` 保护回调注册表，**用户回调在锁外执行**；`ObjectEditorDocument::docMutex_`（recursive）先拷贝 `shared_ptr<Storage>` 再锁外 I/O；`StreamImpl::streamMutex_`（recursive）串行化 `GetStream(reuse=true)` 共享 `Stream*` 的全部流操作，`Close()` 在 `Storage::DeleteEntry`/`~Storage` 销毁流前排空在途操作（锁序 `Storage::mutex_ → streamMutex_ → StorageIO::ioMutex_`） |
 | 线程模型 | 全仓 `std::thread`（无 FFRT）：SA 停止原因清理线程（join）、SA 空闲定时器（**detach**）、每连接 20s 定时器（join）；NDK 无自建线程，回调在 binder 工作线程同步执行 |
 | 异步资源回收 | 三层回收 + `DispatchFlagGuard`/`isStopping_`/`weak_ptr::expired()` 预检 + self-sptr 防自毁；停止原因登记 60s 窗口后清理 |
 | 安全 | fail-closed DLP；每命令 `CONNECT_OBJECTEDITOR_EXTENSION` 权限 + 50 req/s 限流 + 连接上限（跨 bundle 2 个）；Extension 侧 `OESA_UID`/callerTokenId 双校验；`ValidateAndNormalizePath` 防沙箱逃逸；`IsValidFileExt` 防 SQL LIKE 注入 |

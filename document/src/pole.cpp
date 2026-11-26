@@ -39,7 +39,19 @@ Storage::Storage(const std::string &oeid, CfbVersion version)
     io_ = std::make_unique<StorageIO>(oeid, version);
 }
 
-Storage::~Storage() = default;
+Storage::~Storage()
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // Close every open stream before member destruction: Close() drains
+    // in-flight Read/Write on Stream* handles shared via GetStream(reuse=true),
+    // so destroying the Stream objects cannot race a concurrent operation
+    // (FCT CONC-20261008 bug1).
+    for (const auto &stream : streams_) {
+        if (stream) {
+            stream->Close();
+        }
+    }
+}
 
 int Storage::Result() const
 {
@@ -168,8 +180,8 @@ Stream *Storage::GetStream(const std::string &name, bool create, bool reuse)
 
     if (reuse) {
         for (const auto &stream : streams_) {
-            if (stream && stream->Path() == fullName) {
-                return stream.get();
+            if (stream && !stream->IsClosed() && stream->Path() == fullName) {
+                return stream.get();  // reuse=true: two threads share the same Stream*
             }
         }
     }
@@ -248,16 +260,37 @@ void Storage::Debug()
 bool Storage::DeleteEntry(const std::string &path)
 {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (io_) {
-        bool result = io_->DeleteEntry(path);
-        if (result) {
-            streams_.remove_if([&](const std::unique_ptr<Stream> &stream) {
-                return stream && stream->Path() == path;
-            });
-        }
-        return result;
+    if (!io_) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "io is null");
+        return false;
     }
-    return false;
+    // Close matching streams (including child streams of a deleted directory)
+    // BEFORE the DirEntry is destroyed: Close() drains in-flight Read/Write on
+    // the shared Stream* and makes later calls fail fast, so no operation can
+    // dereference the freed entry while io_->DeleteEntry removes it
+    // (FCT CONC-20261008 bug1). Empty paths never match: with path == "" the
+    // child prefix "/" would close every stream although the delete always fails.
+    // Fail-closed: if io_->DeleteEntry fails afterwards, the closed streams stay
+    // closed and keep failing fast instead of touching a possibly torn entry.
+    if (!path.empty()) {
+        const std::string childPrefix = path + "/";
+        for (const auto &stream : streams_) {
+            if (!stream) {
+                continue;
+            }
+            const std::string streamPath = stream->Path();
+            if (streamPath == path || streamPath.rfind(childPrefix, 0) == 0) {
+                stream->Close();
+            }
+        }
+    }
+    bool result = io_->DeleteEntry(path);
+    if (result) {
+        streams_.remove_if([&](const std::unique_ptr<Stream> &stream) {
+            return stream && stream->Path() == path;
+        });
+    }
+    return result;
 }
 
 const CLSID &Storage::Clsid() const
@@ -314,6 +347,18 @@ bool Stream::Eof() const
 bool Stream::Fail() const
 {
     return impl ? impl->Fail() : true;
+}
+
+void Stream::Close()
+{
+    if (impl) {
+        impl->Close();
+    }
+}
+
+bool Stream::IsClosed() const
+{
+    return impl ? impl->IsClosed() : true;
 }
 
 void Stream::Seek(StreamPos newPos)

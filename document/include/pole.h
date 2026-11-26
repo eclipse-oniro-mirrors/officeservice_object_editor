@@ -90,6 +90,9 @@ public:
     [[nodiscard]] StreamPos Tell() const;
     [[nodiscard]] bool Eof() const;
     [[nodiscard]] bool Fail() const;
+    // Mark the stream closed and drain in-flight operations (see StreamImpl::Close).
+    void Close();
+    [[nodiscard]] bool IsClosed() const;
     void Seek(StreamPos pos);
     int Getch();
     std::streamsize Read(Byte *data, std::streamsize maxlen);
