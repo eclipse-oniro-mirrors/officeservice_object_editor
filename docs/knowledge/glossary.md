@@ -104,7 +104,7 @@ SA 侧 RDB（`relational_store`），路径 `/data/service/el2/public/object_edi
 
 ## CFB 结构对象
 
-`document/` 引擎的核心对象：`Header`（头部 0x4C+109 DIFAT 项）、`AllocTable`（FAT/MiniFAT，`Eof/Avail/Bat/MetaBat` 特殊值，链跟踪带防环）、`DirEntry`（128B 目录项，UTF-16LE 名 ≤31 字符，红黑树兄弟排序）、`DirTree`（目录树容器）、`StorageIO`（引擎本体，文件/内存双模式）、`StreamImpl`（流读写，块链缓存）、`Storage`（门面，POLE 风格 API，recursive_mutex）。
+`document/` 引擎的核心对象：`Header`（头部 0x4C+109 DIFAT 项）、`AllocTable`（FAT/MiniFAT，`Eof/Avail/Bat/MetaBat` 特殊值，链跟踪带防环）、`DirEntry`（128B 目录项，UTF-16LE 名 ≤31 字符，红黑树兄弟排序）、`DirTree`（目录树容器）、`StorageIO`（引擎本体，文件/内存双模式）、`StreamImpl`（流读写，块链缓存，`streamMutex_` recursive 锁串行化全部公有方法，`Close()` 用于销毁前排空在途操作）、`Storage`（门面，POLE 风格 API，recursive_mutex）。
 
 ## Flush 与 RebuildAndFlush
 

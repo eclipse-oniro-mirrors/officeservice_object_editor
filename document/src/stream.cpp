@@ -39,10 +39,22 @@ namespace {
 const std::string StreamImpl::nullPath;
 
 StreamImpl::StreamImpl(const StreamImpl &stream)
-    : io_(stream.io_), entry_(stream.entry_), path_(stream.path_), cachedStart_(stream.cachedStart_),
-      cachedSize_(stream.cachedSize_), cachedUseBig_(stream.cachedUseBig_), blocks_(stream.blocks_), pos_(stream.pos_),
-      cache_(stream.cache_), cacheSize_(stream.cacheSize_), cachePos_(stream.cachePos_), state_(stream.state_)
 {
+    // Copy under the source lock: the source may be a StreamImpl shared through
+    // GetStream(reuse=true) and read/written by another thread.
+    std::lock_guard<std::recursive_mutex> lock(stream.streamMutex_);
+    io_ = stream.io_;
+    entry_ = stream.entry_;
+    path_ = stream.path_;
+    cachedStart_ = stream.cachedStart_;
+    cachedSize_ = stream.cachedSize_;
+    cachedUseBig_ = stream.cachedUseBig_;
+    blocks_ = stream.blocks_;
+    pos_ = stream.pos_;
+    cache_ = stream.cache_;
+    cacheSize_ = stream.cacheSize_;
+    cachePos_ = stream.cachePos_;
+    state_ = stream.state_;
 }
 
 StreamImpl::StreamImpl(StorageIO *io, DirEntry *e) : io_(io), entry_(e), pos_(0), cacheSize_(0), cachePos_(0), state_(0)
@@ -56,12 +68,25 @@ StreamImpl::StreamImpl(StorageIO *io, const std::string &path)
     Init();
 }
 
+void StreamImpl::Close()
+{
+    std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+    if (closed_) {
+        return;
+    }
+    closed_ = true;
+    OBJECT_EDITOR_LOGD(ObjectEditorDomain::DOCUMENT, "stream closed, path: %{private}s", path_.c_str());
+}
+
 void StreamImpl::Init()
 {
     pos_ = 0;
     cachePos_ = 0;
-    cacheSize_ = CACHE_SIZE;
-    cache_.assign(cacheSize_, 0);
+    // Pre-allocate the Getch window buffer but keep it invalid (cacheSize_ == 0):
+    // nothing in it has been read from the stream yet, so the first Getch must
+    // refill it via UpdateCache instead of serving zero-initialized bytes.
+    cacheSize_ = 0;
+    cache_.assign(CACHE_SIZE, 0);
     blocks_.clear();
     cachedStart_ = DIR_ENTRY_END;
     cachedUseBig_ = false;
@@ -270,6 +295,12 @@ void StreamImpl::RefreshBlocks()
 
 int StreamImpl::Getch()
 {
+    std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+    if (closed_) {
+        state_ |= BAD_FLAG;
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "stream is closed");
+        return -1;
+    }
     if (!entry_) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "entry is null");
         return 0;
@@ -313,6 +344,12 @@ std::streamsize StreamImpl::Read(size_t pos, Byte *buffer, std::streamsize maxle
 std::streamsize StreamImpl::Read(Byte *data, std::streamsize maxlen)
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::DOCUMENT, "maxlen: %{public}" PRIu64, static_cast<uint64_t>(maxlen));
+    std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+    if (closed_) {
+        state_ |= BAD_FLAG;
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "stream is closed");
+        return 0;
+    }
     std::streamsize bytes = Read(Tell(), data, maxlen);
     pos_ += bytes;
     if (entry_ && pos_ >= 0 && static_cast<StreamPos>(pos_) == entry_->Size()) {
@@ -325,6 +362,7 @@ std::streamsize StreamImpl::Read(Byte *data, std::streamsize maxlen)
 
 std::streamsize StreamImpl::ReadBufferUntilNull(std::vector<Byte> &buffer)
 {
+    std::lock_guard<std::recursive_mutex> lock(streamMutex_);
     Byte buf[CACHE_SIZE];
     std::streamsize bytesRead = Read(buf, CACHE_SIZE);
     if (bytesRead <= 0) {
@@ -349,11 +387,19 @@ void StreamImpl::UpdateCache()
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "cache is empty");
         return;
     }
-    if (cacheSize_ == 0) {
+    // The window geometry is driven by the buffer capacity, not by cacheSize_:
+    // cacheSize_ only records how many bytes of the window are currently valid
+    // (0 = empty window, e.g. before the first Getch or after an EOF read), so
+    // it must neither gate the refill nor drive the alignment modulo. The old
+    // cacheSize_-based math left the window permanently dead after EOF and
+    // misaligned after short reads.
+    const std::streamsize capacity = static_cast<std::streamsize>(cache_.size());
+    if (capacity == 0) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "capacity is 0");
         return;
     }
-    cachePos_ = pos_ - (pos_ % cacheSize_);
-    size_t bytes = static_cast<size_t>(cacheSize_);
+    cachePos_ = pos_ - (pos_ % capacity);
+    size_t bytes = static_cast<size_t>(capacity);
     const StreamPos entrySize = entry_->Size();
     const StreamPos cacheStart = cachePos_ < 0 ? 0 : static_cast<StreamPos>(cachePos_);
     const size_t cacheStartSz = static_cast<size_t>(cacheStart);
@@ -545,6 +591,12 @@ uint32_t StreamImpl::WriteBigBlocks(const Byte *data, uint32_t targetLen, uint64
 uint32_t StreamImpl::Write(const Byte *data, uint32_t maxlen)
 {
     OBJECT_EDITOR_LOGD(ObjectEditorDomain::DOCUMENT, "maxlen: %{public}u", maxlen);
+    std::lock_guard<std::recursive_mutex> lock(streamMutex_);
+    if (closed_) {
+        state_ |= BAD_FLAG;
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "stream is closed");
+        return 0;
+    }
     if (!PrepareWrite(data, maxlen)) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "PrepareWrite failed");
         return 0;

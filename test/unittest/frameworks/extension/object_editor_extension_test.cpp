@@ -15,9 +15,15 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <thread>
 #include "ability_handler.h"
 #include "hilog_object_editor.h"
+#include "ipc_skeleton.h"
 #include "native_object_editor_types.h"
+#include "stub.h"
 #define private public
 #include "object_editor_extension.h"
 #undef private
@@ -57,6 +63,66 @@ void ObjectEditorExtensionTest::TearDown()
 }
 
 namespace {
+// Test constants for bug10 (CONC-20261008) regression tests: CreateObject's
+// map check + insert must be one critical section so a concurrent Close on
+// the same documentId can never interleave between them.
+// Must match the file-local OESA_UID in object_editor_extension.cpp.
+constexpr int32_t TEST_OESA_UID = 7061;
+constexpr uint32_t TEST_CALLER_TOKEN_ID = 4321;
+constexpr int32_t CREATE_CLOSE_STRESS_ROUNDS = 200;
+
+std::mutex g_eventMutex;
+int32_t g_attachCount = 0;
+int32_t g_detachCount = 0;
+std::map<ContentEmbed_Object *, int32_t> g_attachPerObject;
+std::map<ContentEmbed_Object *, int32_t> g_detachPerObject;
+
+void RecordOnAttach(ContentEmbed_ExtensionInstanceHandle instance, ContentEmbed_ObjectHandle object)
+{
+    (void)instance;
+    std::lock_guard<std::mutex> lock(g_eventMutex);
+    ++g_attachCount;
+    ++g_attachPerObject[object];
+}
+
+void RecordOnDetach(ContentEmbed_ExtensionInstanceHandle instance, ContentEmbed_ObjectHandle object)
+{
+    (void)instance;
+    std::lock_guard<std::mutex> lock(g_eventMutex);
+    ++g_detachCount;
+    ++g_detachPerObject[object];
+}
+
+void ResetEvents()
+{
+    std::lock_guard<std::mutex> lock(g_eventMutex);
+    g_attachCount = 0;
+    g_detachCount = 0;
+    g_attachPerObject.clear();
+    g_detachPerObject.clear();
+}
+
+pid_t MockGetCallingUid()
+{
+    return TEST_OESA_UID;
+}
+
+void SetupInstance(ObjectEditorExtensionTest &test)
+{
+    test.extension_->ceInstance_ = std::make_shared<ContentEmbed_ExtensionInstance>();
+    test.extension_->ceInstance_->onObjectAttachFunc = RecordOnAttach;
+    test.extension_->ceInstance_->onObjectDetachFunc = RecordOnDetach;
+}
+
+std::unique_ptr<ObjectEditor::ObjectEditorDocument> MakeDocument(const std::string &documentId,
+    ObjectEditor::OperateType operateType = ObjectEditor::OperateType::UNKNOWN)
+{
+    auto document = std::make_unique<ObjectEditor::ObjectEditorDocument>();
+    document->SetDocumentId(documentId);
+    document->SetOperateType(operateType);
+    return document;
+}
+
 /**
  * @tc.name Create_002
  * @tc.desc Test Create method with null runtime
@@ -335,6 +401,130 @@ HWTEST_F(ObjectEditorExtensionTest, CreateObject_001, TestSize.Level1)
     sptr<IObjectEditorClientCallback> clientCb = nullptr;
     ErrCode ret = extension_->CreateObject(std::move(document), clientCb, 0);
     EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER);
+}
+
+/**
+ * @tc.name CreateObject_002
+ * @tc.desc Test CreateObject inserts atomically and rejects a duplicate documentId
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, CreateObject_002, TestSize.Level1)
+{
+    ResetEvents();
+    SetupInstance(*this);
+    const std::string documentId = "create_object_atomic_doc";
+    sptr<IObjectEditorClientCallback> clientCb = nullptr;
+    ErrCode ret = extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_EQ(extension_->ceInstance_->objects.size(), static_cast<size_t>(1));
+    EXPECT_EQ(g_attachCount, 1);
+    // A duplicate create must observe the existing entry under the same
+    // critical section the insert used, so it is rejected without firing
+    // a second onAttach.
+    ret = extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_DOCUMENT_ALREADY_INITIAL);
+    EXPECT_EQ(extension_->ceInstance_->objects.size(), static_cast<size_t>(1));
+    EXPECT_EQ(g_attachCount, 1);
+}
+
+/**
+ * @tc.name CreateObject_003
+ * @tc.desc Test create-close-recreate lifecycle of one documentId (bug10 core flow)
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, CreateObject_003, TestSize.Level1)
+{
+    ResetEvents();
+    SetupInstance(*this);
+    Stub stub;
+    stub.set(ADDR(&IPCSkeleton::GetCallingUid), MockGetCallingUid);
+    const std::string documentId = "create_close_recreate_doc";
+    sptr<IObjectEditorClientCallback> clientCb = nullptr;
+    bool isAllObjectsRemoved = false;
+    ErrCode ret = extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_EQ(g_attachCount, 1);
+    ret = extension_->Close(documentId, isAllObjectsRemoved, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_TRUE(extension_->ceInstance_->objects.empty());
+    EXPECT_TRUE(isAllObjectsRemoved);
+    EXPECT_EQ(g_detachCount, 1);
+    // After Close, creating the same documentId again must succeed with a
+    // fresh attach; before the bug10 fix a Close racing the second create
+    // could fire onDetach after that onAttach.
+    ret = extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_EQ(extension_->ceInstance_->objects.size(), static_cast<size_t>(1));
+    EXPECT_EQ(g_attachCount, 2);
+    EXPECT_EQ(g_detachCount, 1);
+    ret = extension_->Close(documentId, isAllObjectsRemoved, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_EQ(g_detachCount, 2);
+    EXPECT_TRUE(extension_->ceInstance_->objects.empty());
+}
+
+/**
+ * @tc.name CreateObject_004
+ * @tc.desc Test CreateObject rollback erases only the object it inserted
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, CreateObject_004, TestSize.Level1)
+{
+    ResetEvents();
+    SetupInstance(*this);
+    const std::string documentId = "create_object_rollback_doc";
+    sptr<IObjectEditorClientCallback> clientCb = nullptr;
+    // CREATE_BY_FILE without an onWriteToDataStreamFunc registered by the
+    // attach callback takes the rollback path.
+    ErrCode ret = extension_->CreateObject(
+        MakeDocument(documentId, ObjectEditor::OperateType::CREATE_BY_FILE), clientCb, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_CALLBACK_NULL);
+    EXPECT_TRUE(extension_->ceInstance_->objects.empty());
+    EXPECT_EQ(g_attachCount, 1);
+    EXPECT_EQ(g_detachCount, 0);
+}
+
+/**
+ * @tc.name CreateObject_005
+ * @tc.desc Stress concurrent CreateObject and Close on one documentId (bug10)
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, CreateObject_005, TestSize.Level1)
+{
+    ResetEvents();
+    SetupInstance(*this);
+    Stub stub;
+    stub.set(ADDR(&IPCSkeleton::GetCallingUid), MockGetCallingUid);
+    const std::string documentId = "create_close_stress_doc";
+    sptr<IObjectEditorClientCallback> clientCb = nullptr;
+    std::atomic<int32_t> okCount = {0};
+    for (int i = 0; i < CREATE_CLOSE_STRESS_ROUNDS; ++i) {
+        std::thread creator([this, &documentId, &clientCb, &okCount]() {
+            if (extension_->CreateObject(MakeDocument(documentId), clientCb, TEST_CALLER_TOKEN_ID) ==
+                ObjectorEditorExtensionErrCode::EXTENSION_OK) {
+                okCount.fetch_add(1);
+            }
+        });
+        std::thread closer([this, &documentId]() {
+            bool isAllObjectsRemoved = false;
+            extension_->Close(documentId, isAllObjectsRemoved, TEST_CALLER_TOKEN_ID);
+        });
+        creator.join();
+        closer.join();
+    }
+    // Every successful CreateObject inserted exactly one object and fired
+    // exactly one onAttach; with the default UNKNOWN operateType the
+    // rollback path never runs, so attach events == successful creates.
+    EXPECT_EQ(g_attachCount, okCount.load());
+    // onDetach may only fire for an object that was inserted (and therefore
+    // attached): an object detached more times than attached would mean an
+    // erase won a race against the create that owns the map entry (bug10).
+    for (const auto &entry : g_detachPerObject) {
+        auto iter = g_attachPerObject.find(entry.first);
+        ASSERT_NE(iter, g_attachPerObject.end());
+        EXPECT_GE(iter->second, entry.second);
+    }
+    EXPECT_LE(g_detachCount, g_attachCount);
 }
 
 /**

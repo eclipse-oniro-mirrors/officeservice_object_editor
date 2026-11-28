@@ -51,6 +51,7 @@ test/                      # unittest（40 套）+ fuzztest（18 个 NDK proxy f
 | 格式选择策略（默认应用/最新注册/diversion/通用包） | `GetObjectEditorFormat` + `HandleDefaultAppFormatPolicy`（`object_editor_manager_system_ability.cpp`） |
 | 注册数据入库与 BMS 事件 | `database/src/object_editor_manager_database.cpp` → `object_editor_manager_utils.cpp`（`content_embed_config` 解析） |
 | CFB 复合文档读写 | `document/src/storage.cpp`（`StorageIO::Load/Flush`）→ `dirtree.cpp` → `stream.cpp` |
+| 共享 `Stream*` 并发与销毁排空（`streamMutex_`/`Close`） | `document/src/stream.cpp` → `document/src/pole.cpp`（`GetStream`/`DeleteEntry`/`~Storage`） |
 | OEID 存储与序列化 | `document/src/object_editor_document.cpp`（`FlushOEid`）→ `document/src/utils.cpp` |
 | Extension 生命周期与回调 | `frameworks/kits/extension/src/object_editor_extension.cpp` → `extension_ability/src/object_editor_extension_stub.cpp` |
 | 客户端回调分发与销毁竞态 | `client/src/object_editor_client_callback.cpp`（`DispatchFlagGuard`） |
@@ -104,6 +105,10 @@ test/                      # unittest（40 套）+ fuzztest（18 个 NDK proxy f
 13. **禁止魔数**: 复用已定义常量（`OBJECT_EDITOR_SERVICE_SA_ID=66528`、`LOAD_TIMEOUT_MS=5000`、`SA_EXIT_TIME_S=600`、`RETRY_TIMES`、`CONNECT_TIMEOUT` 等）；新增数值常量一律命名定义。
 14. **同名源码双编译**: `object_editor_config.cpp`/`object_editor_document.cpp` 等同时编入 client .so（无 WITH_DLP）与 ndk .so（有）——修改需确认两处编译语义一致。
 15. **修改业务实现必须运行受影响测试套**（`test/unittest/<module>/` 对应 `ohos_unittest` target）；报告完成前给出已验证/未验证清单。
+16. **StreamImpl 并发纪律（FCT CONC-20261008 bug1）**：`StreamImpl` 全部可变状态由 `streamMutex_`（recursive）保护，所有公有方法全程持锁并检查 `closed_`；锁序单向 `Storage::mutex_ → streamMutex_ → StorageIO::ioMutex_`，禁止反向。`Storage::DeleteEntry`/`~Storage` 销毁 `Stream` 前必须先 `Close()` 排空在途操作；`GetStream(reuse=true)` 不得复用已关闭流。
+17. **Extension `objects` map 原子性（FCT CONC-20261008 bug10）**：`ceInstance_->objects` 上的"存在性检查 + 插入"必须在**同一把 `objectsMutex` 临界区**内完成（`CreateObject` 先锁外构造完对象再进单临界区）；禁止恢复 check→锁外→re-check+insert 双检模式。回滚 erase 必须校验 `iter->second == object` 身份，禁止按 documentId 盲擦。onAttach/onDetach 保持锁外调用。已知独立残余（TB2）：Close 的 erase 与 onDetach 调用之间窗口的回调顺序。
+18. **SA 代理锁纪律（FCT CONC-20261008 bug11）**：`oeSAProxy_`/`deathRecipient_` 只在 `proxyMutex_` 下访问；`GetObjectEditorProxy` 无自锁（函数头注释声明调用方必须持 `proxyMutex_`）。`LoadSystemAbilitySuccess` 先 `proxyMutex_` 发布 proxy、再 `loadMutex_` 置 `loadState_` + `notify_all`（顺序不可倒；notify 必须 all，多调用方可并发等待）。`GetIObjectEditorManager` 禁止持 `proxyMutex_` 跨 samgr 调用与 `WaitLoadStateChange`（快查块持锁即释放，等待在锁外，返回前重新持锁）。`proxyMutex_` 与 `loadMutex_` 禁止嵌套。
+19. **SA 状态监听器锁纪律（FCT CONC-20261008 bug12）**：`saStatusListener_` 只在 `listenerMutex_` 下访问（`SubscribeSystemAbility`/`UnsubscribeSystemAbility` 函数级加锁，"判空 + 赋值"必须原子）。`listenerMutex_` 禁止与 `proxyMutex_` 嵌套——`GetIObjectEditorManager` 在 `proxyMutex_` 临界区**外**调用 `SubscribeSystemAbility`（同时避免持 `proxyMutex_` 跨 samgr 订阅调用）。锁链单向：listener `mutex_`（OnRemove）→ `proxyMutex_`（SARegCleanUp，即释放）→ `listenerMutex_`（Unsubscribe），禁止任何反向获取。
 
 **反模式**: 改 IDL 期望重新生成 stub（IDL 无人消费）· 按命令枚举推断 SA 行为（部分命令无 case 或空实现）· 在 `callbackMutex_` 锁内调用户回调 · detach 线程捕获 this · 绕过 `PrepareForDestroy` 强删分发中的 proxy · 把 OEID 当文件头 CLSID 读 · 后缀字符串直接拼 SQL · 客户端回调内做同步反向 IPC。
 

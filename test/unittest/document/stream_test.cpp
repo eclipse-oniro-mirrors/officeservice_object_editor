@@ -15,6 +15,10 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
+#include <cstring>
+#include <thread>
+#include <vector>
 #include "stream.h"
 #include "storage.h"
 #include "pole.h"
@@ -389,6 +393,302 @@ HWTEST_F(StreamTest, StreamImplWriteZeroLen_001, TestSize.Level1)
     StreamImpl impl(nullptr, static_cast<DirEntry *>(nullptr));
     Byte data[1] = {0};
     EXPECT_EQ(impl.Write(data, 0), 0);
+}
+
+namespace {
+    // Reusable in-memory V4 storage: unlike the zeroed minimal V3 container,
+    // it accepts real stream writes (big-block path, see StorageIO_V4_002).
+    constexpr const char *CONC_OEID = "00000000000000000000000000000000";
+    constexpr uint32_t CONC_CHUNK = 8192;  // > v4 threshold(4096): stable big-block path
+    constexpr int CONC_ROUNDS = 100;
+
+    void WriteChunk(Stream *stream, const std::vector<Byte> &chunk)
+    {
+        const StreamPos before = stream->Tell();
+        stream->Write(chunk.data(), static_cast<uint32_t>(chunk.size()));
+        ASSERT_EQ(stream->Tell(), before + static_cast<StreamPos>(chunk.size()));
+    }
+} // namespace
+
+/**
+ * @tc.name StreamCloseSemantics_001
+ * @tc.desc Test Close marks the stream closed, later ops fail fast and reuse hands out a fresh stream
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamCloseSemantics_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    Stream *stream = storage.GetStream("/close_stream", true, true);
+    ASSERT_NE(stream, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(stream, chunk);
+    EXPECT_FALSE(stream->IsClosed());
+    EXPECT_FALSE(stream->Fail());
+
+    stream->Close();
+    EXPECT_TRUE(stream->IsClosed());
+    // Path must keep working after Close: Storage::DeleteEntry matches streams by Path().
+    EXPECT_EQ(stream->Path(), "/close_stream");
+    // All touching operations fail fast instead of dereferencing shared state.
+    std::vector<Byte> readBuf(CONC_CHUNK, 0);
+    EXPECT_EQ(stream->Read(readBuf.data(), static_cast<std::streamsize>(CONC_CHUNK)), 0);
+    EXPECT_EQ(stream->Getch(), -1);
+    EXPECT_EQ(stream->Size(), 0);
+    stream->Seek(0);
+    stream->Write(chunk.data(), CONC_CHUNK);
+    EXPECT_EQ(stream->Tell(), static_cast<StreamPos>(CONC_CHUNK));
+    std::vector<Byte> untilNull;
+    EXPECT_EQ(stream->ReadBufferUntilNull(untilNull), 0);
+    EXPECT_TRUE(stream->Fail());
+
+    // Reuse must skip the closed stream and return a fresh working handle on the same entry.
+    Stream *fresh = storage.GetStream("/close_stream", false, true);
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_NE(fresh, stream);
+    EXPECT_FALSE(fresh->IsClosed());
+    EXPECT_EQ(fresh->Size(), static_cast<StreamPos>(CONC_CHUNK));
+    fresh->Seek(0);
+    EXPECT_EQ(fresh->Read(readBuf.data(), static_cast<std::streamsize>(CONC_CHUNK)),
+        static_cast<std::streamsize>(CONC_CHUNK));
+    EXPECT_EQ(memcmp(readBuf.data(), chunk.data(), CONC_CHUNK), 0);
+    EXPECT_FALSE(fresh->Fail());
+}
+
+/**
+ * @tc.name StreamCloseSemantics_002
+ * @tc.desc Test Close is idempotent and a null-impl Stream reports itself closed
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamCloseSemantics_002, TestSize.Level1)
+{
+    // Stream's destructor is private (Storage owns the lifecycle), so go through
+    // unique_ptr, whose std::default_delete<Stream> is a friend of Stream.
+    std::unique_ptr<Stream> nullStream = std::make_unique<Stream>(nullptr);
+    EXPECT_TRUE(nullStream->IsClosed());
+    nullStream->Close();
+    StreamImpl nullImpl(nullptr, static_cast<DirEntry *>(nullptr));
+    nullImpl.Close();
+    nullImpl.Close();
+    EXPECT_TRUE(nullImpl.IsClosed());
+}
+
+/**
+ * @tc.name StreamDeleteDirClosesChildStreams_001
+ * @tc.desc Test DeleteEntry on a directory closes child streams so no operation touches the freed entry
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamDeleteDirClosesChildStreams_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    ASSERT_NE(storage.GetStorage("/del_dir", true), nullptr);
+    Stream *child = storage.GetStream("/del_dir/child", true, true);
+    ASSERT_NE(child, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(child, chunk);
+
+    EXPECT_TRUE(storage.DeleteEntry("/del_dir"));
+    // The child stream object is still owned by the storage (not removed by the
+    // exact-match remove_if), but it must be closed: no dangling entry deref.
+    EXPECT_TRUE(child->IsClosed());
+    EXPECT_EQ(child->Size(), 0);
+    EXPECT_EQ(storage.GetStream("/del_dir/child", false, true), nullptr);
+
+    ASSERT_NE(storage.GetStorage("/del_dir", true), nullptr);
+    Stream *revived = storage.GetStream("/del_dir/child", true, true);
+    ASSERT_NE(revived, nullptr);
+    EXPECT_NE(revived, child);
+    EXPECT_FALSE(revived->IsClosed());
+}
+
+/**
+ * @tc.name StreamConcurrentReadWrite_001
+ * @tc.desc Test concurrent Read/Write on the same Stream* shared via GetStream(reuse=true)
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamConcurrentReadWrite_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    Stream *writer = storage.GetStream("/concurrent_stream", true, true);
+    ASSERT_NE(writer, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(writer, chunk);
+    Stream *reader = storage.GetStream("/concurrent_stream", false, true);
+    ASSERT_EQ(reader, writer);
+
+    std::atomic<bool> failed = {false};
+    std::vector<Byte> readBuf(CONC_CHUNK, 0);
+    // pos_ is shared stream state: the reader's Seek(0) moves it for the
+    // writer as well, so per-call position deltas are not observable here.
+    // Assert only what streamMutex_ guarantees: every single call is atomic.
+    auto writerLoop = [writer, &chunk, &failed]() {
+        for (int i = 0; i < CONC_ROUNDS; ++i) {
+            // Stream::Write returns the stream itself (iostream style), so a
+            // failed call is detected through the Bad state: a single Write
+            // under the lock either lands as a unit or marks Fail().
+            writer->Write(chunk.data(), CONC_CHUNK);
+            if (writer->Fail()) {
+                failed = true;
+                return;
+            }
+        }
+    };
+    auto readerLoop = [reader, &chunk, &readBuf, &failed]() {
+        for (int i = 0; i < CONC_ROUNDS; ++i) {
+            // The writer extends the entry concurrently, so a single Read may
+            // legally return anything within [0, CONC_CHUNK].
+            reader->Seek(0);
+            const std::streamsize got =
+                reader->Read(readBuf.data(), static_cast<std::streamsize>(CONC_CHUNK));
+            if (got < 0 || got > static_cast<std::streamsize>(CONC_CHUNK)) {
+                failed = true;
+                return;
+            }
+            // A fully read chunk must contain exactly what was written: all
+            // bytes ever stored in this stream are 0x5A, so anything else is
+            // a torn read of concurrently written data.
+            if (got == static_cast<std::streamsize>(CONC_CHUNK) &&
+                memcmp(readBuf.data(), chunk.data(), CONC_CHUNK) != 0) {
+                failed = true;
+                return;
+            }
+        }
+    };
+    std::thread writeThread(writerLoop);
+    std::thread readThread(readerLoop);
+    writeThread.join();
+    readThread.join();
+
+    EXPECT_FALSE(failed.load());
+    EXPECT_FALSE(writer->Fail());
+    // The final size depends on the interleaving (Seek(0) resets the shared
+    // pos_, so later Writes overwrite earlier data): only bounds are stable.
+    EXPECT_GE(writer->Size(), static_cast<StreamPos>(CONC_CHUNK));
+    EXPECT_LE(writer->Size(), static_cast<StreamPos>(CONC_CHUNK * (CONC_ROUNDS + 1)));
+}
+
+/**
+ * @tc.name StreamConcurrentSeekGetch_001
+ * @tc.desc Test concurrent Getch and Seek on the same Stream* shared via GetStream(reuse=true)
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamConcurrentSeekGetch_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    Stream *stream = storage.GetStream("/concurrent_getch", true, true);
+    ASSERT_NE(stream, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(stream, chunk);
+
+    std::atomic<bool> failed = {false};
+    auto getchLoop = [stream, &failed]() {
+        for (int i = 0; i < CONC_ROUNDS * 10; ++i) {
+            const int ch = stream->Getch();
+            if (ch != 0x5A && ch != -1) {
+                failed = true;
+                return;
+            }
+        }
+    };
+    auto seekLoop = [stream]() {
+        for (int i = 0; i < CONC_ROUNDS; ++i) {
+            stream->Seek(0);
+        }
+    };
+    std::thread getchThread(getchLoop);
+    std::thread seekThread(seekLoop);
+    getchThread.join();
+    seekThread.join();
+
+    EXPECT_FALSE(failed.load());
+    EXPECT_FALSE(stream->Fail());
+}
+
+/**
+ * @tc.name StreamGetchAfterSeek_001
+ * @tc.desc Test Getch serves real bytes after Seek back, both from the fresh window and after EOF drained it
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamGetchAfterSeek_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    Stream *stream = storage.GetStream("/getch_seekback", true, true);
+    ASSERT_NE(stream, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(stream, chunk);
+
+    // Seek(0) right after Write: Getch must return the first real byte, never a
+    // zero-filled window that has not been read from the stream yet.
+    stream->Seek(0);
+    EXPECT_EQ(stream->Getch(), static_cast<int>(chunk[0]));
+
+    // Drain through the window to EOF, then Seek(0): the emptied window must
+    // be refilled instead of failing forever.
+    for (int i = 0; i < static_cast<int>(CONC_CHUNK); ++i) {
+        stream->Getch();
+    }
+    EXPECT_EQ(stream->Getch(), -1);
+    stream->Seek(0);
+    EXPECT_EQ(stream->Getch(), static_cast<int>(chunk[0]));
+}
+
+/**
+ * @tc.name StreamConcurrentDeleteDuringRead_001
+ * @tc.desc Test DeleteEntry while another thread reads a child stream: drain + fail-fast, no dangling access
+ * @tc.type FUNC
+ */
+HWTEST_F(StreamTest, StreamConcurrentDeleteDuringRead_001, TestSize.Level1)
+{
+    Storage storage(std::string(CONC_OEID), CfbVersion::V4);
+    ASSERT_NE(storage.GetStorage("/del_dir", true), nullptr);
+    Stream *child = storage.GetStream("/del_dir/watched", true, true);
+    ASSERT_NE(child, nullptr);
+    std::vector<Byte> chunk(CONC_CHUNK, 0x5A);
+    WriteChunk(child, chunk);
+
+    // Deleting the directory closes the child stream but keeps the Stream object
+    // alive (exact-match remove_if only removes the directory stream), so the
+    // reader thread can keep polling the same pointer without touching freed memory.
+    std::atomic<bool> dataCorrupted = {false};
+    auto readerLoop = [child, &chunk, &dataCorrupted]() {
+        std::vector<Byte> readBuf(CONC_CHUNK, 0);
+        for (int i = 0; i < 5000; ++i) {
+            child->Seek(0);
+            const std::streamsize got =
+                child->Read(readBuf.data(), static_cast<std::streamsize>(CONC_CHUNK));
+            // Flat conditions keep the lambda nesting depth within the
+            // checker limit of 4 for the enclosing HWTEST_F method.
+            const bool fullRead = got == static_cast<std::streamsize>(CONC_CHUNK);
+            if (fullRead && memcmp(readBuf.data(), chunk.data(), CONC_CHUNK) != 0) {
+                dataCorrupted = true;
+                return;
+            }
+            if (fullRead) {
+                continue;
+            }
+            // Closed by the concurrent DeleteEntry: fail-fast path, entry already freed.
+            if (child->IsClosed()) {
+                return;
+            }
+        }
+    };
+    std::thread readThread(readerLoop);
+    EXPECT_TRUE(storage.DeleteEntry("/del_dir"));
+    readThread.join();
+
+    EXPECT_FALSE(dataCorrupted.load());
+    EXPECT_TRUE(child->IsClosed());
+    EXPECT_EQ(child->Size(), 0);
+    EXPECT_EQ(child->Getch(), -1);
+    EXPECT_EQ(storage.GetStream("/del_dir/watched", false, true), nullptr);
+
+    // Re-create the deleted subtree: fresh unclosed stream on a fresh entry.
+    ASSERT_NE(storage.GetStorage("/del_dir", true), nullptr);
+    Stream *fresh = storage.GetStream("/del_dir/watched", true, true);
+    ASSERT_NE(fresh, nullptr);
+    EXPECT_NE(fresh, child);
+    EXPECT_FALSE(fresh->IsClosed());
+    WriteChunk(fresh, chunk);
+    EXPECT_FALSE(fresh->Fail());
 }
 
 } // namespace ObjectEditor

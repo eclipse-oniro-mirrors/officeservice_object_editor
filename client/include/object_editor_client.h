@@ -142,6 +142,9 @@ private:
     std::condition_variable loadCond_;
     std::mutex loadMutex_;
     bool loadState_ = false;
+    // Guards saStatusListener_ (bug12, CONC-20261008): every access runs under
+    // listenerMutex_, which must never be nested with proxyMutex_.
+    std::mutex listenerMutex_;
     sptr<ISystemAbilityStatusChange> saStatusListener_ = nullptr;
     std::mutex callbackMutex_;
     std::unordered_map<struct ContentEmbed_ExtensionProxy *,
