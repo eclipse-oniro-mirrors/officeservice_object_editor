@@ -29,6 +29,9 @@
 #define private public
 #include "object_editor_extension.h"
 #undef private
+#include "object_editor_extension_connect_stub.h"
+#include "want.h"
+#include "ability_info.h"
 
 using namespace testing;
 using namespace testing::ext;
@@ -983,6 +986,95 @@ HWTEST_F(ObjectEditorExtensionTest, Destructor_001, TestSize.Level1)
     ObjectEditorExtension* extension = new ObjectEditorExtension();
     delete extension;
     EXPECT_TRUE(true);
+}
+
+/**
+ * @tc.name OnConnect_001
+ * @tc.desc OnConnect must return a dedicated connect stub wired to this
+ *          extension; IPC through the stub must reach the extension
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, OnConnect_001, TestSize.Level1)
+{
+    ResetEvents();
+    SetupInstance(*this);
+    Stub stub;
+    stub.set(ADDR(&IPCSkeleton::GetCallingUid), MockGetCallingUid);
+    // The platform base Extension::OnConnect logs abilityInfo_->name and the
+    // fixture never runs Init, so seed the member the runtime would set.
+    extension_->abilityInfo_ = std::make_shared<AppExecFwk::AbilityInfo>();
+    AAFwk::Want want;
+    want.SetParam("clientPid", 0);
+    sptr<IRemoteObject> remote = extension_->OnConnect(want);
+    ASSERT_NE(remote, nullptr);
+    // IRemoteObject is a unique public base of the connect stub, so the
+    // static downcast only recovers the pointer adjustment.
+    auto *connectStub = static_cast<ObjectEditorExtensionConnectStub *>(remote.GetRefPtr());
+    ASSERT_NE(connectStub, nullptr);
+    // With a live extension the stub forwards GetExtensionEditStatus to the
+    // extension, which returns EXTENSION_OK for an empty objects map.
+    bool isEditing = true;
+    ErrCode ret = connectStub->GetExtensionEditStatus(isEditing);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    // CallbackEnter/CallbackExit also forward while the extension is alive.
+    EXPECT_EQ(connectStub->CallbackEnter(0), ObjectorEditorExtensionErrCode::EXTENSION_OK);
+    EXPECT_EQ(connectStub->CallbackExit(0, ObjectorEditorExtensionErrCode::EXTENSION_OK),
+        ObjectorEditorExtensionErrCode::EXTENSION_OK);
+}
+
+/**
+ * @tc.name OnConnect_002
+ * @tc.desc A binder-held stub may outlive the extension (AMS cleans the
+ *          ability while the SA still holds the proxy); calls through the
+ *          stub must then return a clean error, never touch freed memory.
+ *          Regression for the extension-process cppcrash: handing out the
+ *          extension object itself gave it two owners (runtime shared_ptr +
+ *          binder RefBase strong count) and a double delete.
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, OnConnect_002, TestSize.Level1)
+{
+    // The platform base Extension::OnConnect logs abilityInfo_->name and the
+    // fixture never runs Init, so seed the member the runtime would set.
+    extension_->abilityInfo_ = std::make_shared<AppExecFwk::AbilityInfo>();
+    AAFwk::Want want;
+    want.SetParam("clientPid", 0);
+    sptr<IRemoteObject> remote = extension_->OnConnect(want);
+    ASSERT_NE(remote, nullptr);
+    auto *connectStub = static_cast<ObjectEditorExtensionConnectStub *>(remote.GetRefPtr());
+    ASSERT_NE(connectStub, nullptr);
+    // Destroy the extension as HandleCleanAbility does (release the last
+    // shared_ptr). The stub holds only a weak_ptr, so it survives.
+    extension_ = nullptr;
+    bool isEditing = true;
+    ErrCode ret = connectStub->GetExtensionEditStatus(isEditing);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER);
+    ret = connectStub->GetSnapshot("doc_after_death");
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER);
+    // Initial must reject without dereferencing the extension.
+    ret = connectStub->Initial(MakeDocument("doc_after_death"), nullptr, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER);
+    // CallbackEnter still allows dispatch (the business forward reports the
+    // error) and CallbackExit passes the result through unchanged.
+    EXPECT_EQ(connectStub->CallbackEnter(0), ERR_NONE);
+    EXPECT_EQ(connectStub->CallbackExit(0, 42), 42);
+}
+
+/**
+ * @tc.name OnConnect_003
+ * @tc.desc Initial through the stub forwards the unique_ptr document and
+ *          preserves the extension's error semantics
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorExtensionTest, OnConnect_003, TestSize.Level1)
+{
+    sptr<ObjectEditorExtensionConnectStub> connectStub =
+        sptr<ObjectEditorExtensionConnectStub>::MakeSptr(extension_);
+    ASSERT_NE(connectStub, nullptr);
+    // The fixture never loads a module, so a forwarded Initial reports
+    // EXTENSION_MODULE_LOAD_FAILED exactly as a direct call would.
+    ErrCode ret = connectStub->Initial(MakeDocument("fwd_initial_doc"), nullptr, TEST_CALLER_TOKEN_ID);
+    EXPECT_EQ(ret, ObjectorEditorExtensionErrCode::EXTENSION_MODULE_LOAD_FAILED);
 }
 }
 }

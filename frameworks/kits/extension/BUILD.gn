@@ -62,6 +62,7 @@ ohos_shared_library("content_embed_extension") {
 
     sources = [
         "${object_editor_path}/frameworks/kits/extension/src/object_editor_extension.cpp",
+        "${object_editor_path}/frameworks/kits/extension/src/object_editor_extension_connect_stub.cpp",
         "${object_editor_path}/frameworks/kits/extension/src/object_editor_extension_context.cpp",
         "${object_editor_path}/extension_ability/src/object_editor_extension_stub.cpp",
         "${object_editor_path}/extension_ability/src/object_editor_client_callback_proxy.cpp",

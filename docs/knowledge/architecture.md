@@ -22,7 +22,7 @@
 |---|---|---|
 | NDK（对外 C API） | `frameworks/ndk/src` | `object_editor_proxy_capi.cpp`、`object_editor_document_capi.cpp`、`object_editor_extension_capi.cpp`、错误码映射 `object_editor_native_common.cpp`；C 对象定义 `frameworks/ndk/include/native_object_editor_types.h` |
 | 客户端库 | `client/src` | `ObjectEditorClient`（单例：SA 代理缓存、回调注册表、临时文件）、`ObjectEditorManagerProxy`（9 命令 IPC）、`ObjectEditorClientCallback(Stub)`（4 命令回调分发）、`ObjectEditorExtensionDeathRecipient`、`ObjectEditorSADeathRecipient` |
-| Extension 运行时 | `frameworks/kits/extension/src` | `ObjectEditorExtension`（`ExtensionBase + ObjectEditorExtensionStub` 双继承）、`ObjectEditorExtensionContext`、`ObjectEditorExtensionModuleLoader`（type 511，dlopen 入口） |
+| Extension 运行时 | `frameworks/kits/extension/src` | `ObjectEditorExtension`（仅继承 `ExtensionBase`，`static_assert` 锁定禁止 RefBase 基类）、`ObjectEditorExtensionConnectStub`（OnConnect 交付的独立转发 stub，weak_ptr 转发）、`ObjectEditorExtensionContext`、`ObjectEditorExtensionModuleLoader`（type 511，dlopen 入口） |
 | Extension IPC 骨架 | `extension_ability/src` | `ObjectEditorExtensionStub`（进程内收 7 命令）、`ObjectEditorClientCallbackProxy`（反调客户端）——无自有 GN 目标，编入 `content_embed_extension` |
 | 文档引擎 | `document/src` | `StorageIO`（CFB 引擎，文件/内存双模式）、`Storage`/`Stream`（POLE 风格门面）、`DirTree`/`DirEntry`、`AllocTable`、`Header`、`ObjectEditorDocument`（Parcelable） |
 | 通用包兜底 | `package/src` | `ObjectEditorPackage`（客户端进程内 `IObjectEditorService` 本地实现）、`PackageData`（Ole10Native 解析/生成）、`FileWatcher`（inotify）——编入 `content_embed_client` |
@@ -138,3 +138,6 @@ Cli --> Doc
 - **退出语义边界**
   - **what**：`auto-restart=false`、`OnIdle()` 空实现；退出唯一生效机制是自管理定时器 `UnloadSystemAbility`。
   - **why**：进程崩溃后不自动重启是有意设计——依赖客户端下一次 `LoadSystemAbility`（5s 上限）按需恢复，避免空转。
+- **Extension 所有权单一化边界**
+  - **what**：extension 对象只由 runtime `shared_ptr` 链管理；交付给 AMS/SA 的 IPC stub 是独立小对象 `ObjectEditorExtensionConnectStub`，两者仅以 `weak_ptr` 关联（见宪法 25）。
+  - **why**：binder driver 按 RefBase 强计数管理 stub（SA 释放代理 → `delete this`）；若 stub 即 extension 本体，"SA 连接销毁"与"AMS ability 清理"两个异步事件会各自触发一次 delete——双重所有权 → `~ExtensionImpl` 最终 release 二次 delete 崩溃（faultlogger 实证）。

@@ -40,6 +40,8 @@
 | 共享 `Stream` 并发与所有权（`streamMutex_`/`Close`/`shared_ptr`） | `document/src/stream.cpp` → `document/src/pole.cpp`（`GetStream`/`DeleteEntry`/`~Storage`） |
 | `StreamImpl::entry_` 读取与 `DirTree`/`ExtendEntry` 写入的锁对称 | `document/src/stream.cpp`（`entry_` 解引用全程持 `ioMutex_`）→ `document/src/storage.cpp`（`ExtendEntry`） |
 | OEID 存储与序列化 | `document/src/object_editor_document.cpp`（`FlushOEid`）→ `document/src/utils.cpp` |
+| Extension 生命周期与回调 | `frameworks/kits/extension/src/object_editor_extension.cpp` → `object_editor_extension_connect_stub.cpp`（OnConnect 交付的转发层，宪法 25）→ `extension_ability/src/object_editor_extension_stub.cpp` |
+| 客户端回调分发与销毁竞态 | `client/src/object_editor_client_callback.cpp`（`DispatchFlagGuard`）→ `object_editor_extension_death_recipient.cpp`（`ExtensionDeathCtx`） |
 | Extension 生命周期与回调 | `frameworks/kits/extension/src/object_editor_extension.cpp` → `extension_ability/src/object_editor_extension_stub.cpp` |
 | 客户端回调分发与销毁竞态 | `client/src/object_editor_client_callback.cpp`（`DispatchFlagGuard`）→ `object_editor_extension_death_recipient.cpp`（`ExtensionDeathCtx`） |
 | 空闲回收（Extension 20s / SA 600s） | `system_ability/src/object_editor_connection.cpp` → `object_editor_manager_system_ability.cpp`（`TimerThreadStopSA`） |

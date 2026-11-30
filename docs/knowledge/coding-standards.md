@@ -41,6 +41,7 @@
 - 停止原因登记窗口仅 60 秒（`CLEAN_THRESHOLD_MS=60000`）：`QueryExtensionStopReason` 的调用方（客户端死亡监听）依赖此窗口判定 `SA_CLEAN_IDLE` 静默。改动清理周期前评估该消费者。
 - 临时文件布局 `<TempDir>/<documentId>/{ole.bin, snapshot.png, native/}` 由 `PrepareFiles` 建立并被 SA/Extension 侧 `access(R_OK|W_OK)` 校验；新增会话文件必须同时加入 `CheckClientFileValid` 的 URI 校验清单，否则 Extension 侧读不到。
 - `AddDeathRecipient` 失败当前仅打日志继续（退化为定时器回收）：接受该兜底语义，但不得移除后续的 20s/600s 定时器路径。
+- **OnConnect 只交付独立转发 stub，禁止交付 extension 本体**：`ObjectEditorExtension` 仅由 runtime `shared_ptr` 链管理（头文件尾部 `static_assert` 编译期锁定"禁止继承 RefBase 系基类"）；`OnConnect` 返回 `ObjectEditorExtensionConnectStub`（`weak_ptr` 逐调用 pin 转发，extension 已销毁返回 `EXTENSION_NULL_POINTER`）。交付 `this` 会让对象同时受 binder `BR_ACQUIRE`/`BR_RELEASE`→RefBase 强计数管辖：SA 释放代理即 `delete this`，与 runtime shared_ptr 形成双重所有权，随后 `~ExtensionImpl` 最终 release 对已释放内存二次 delete（崩溃栈：`HandleCleanAbility → ~ExtensionAbilityThread → ~ExtensionImpl → __on_zero_shared` vptr junk SEGV）。
 
 ## 错误处理
 
