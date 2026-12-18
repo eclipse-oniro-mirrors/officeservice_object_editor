@@ -117,3 +117,9 @@ DLP 沙箱内 OE 能力整体不可用。客户端：所有 NDK C API 入口 `Ch
 ## documentId
 
 客户端会话建立时生成（`GenRandomUuid`，基于 `getrandom`），随后作为 `PrepareFiles` 的沙箱临时目录名（`GetTempDir()/<documentId>/`）、Extension 侧 objects 表的键、`StopObjectEditorExtension` 的定位参数。会话生命周期以它为线索。
+
+格式约束（防路径穿越）：documentId 跨 IPC 到达接收方时受**双层防护**——(1) 入口格式把关：`ObjectEditorDocument::Unmarshalling` 以 `SystemUtils::IsValidUuidFormat`（`common/src/system_utils.cpp`）校验其严格等于 `GenRandomUuid` 产生的格式（RFC 4122 v4、仅大写十六进制、8-4-4-4-12 布局，连字符在 0 基位置 8/13/18/23，位置 14 为版本 '4'，位置 19 变体属 {8,9,A,B}），不合格即拒绝；(2) 使用点路径判断：`GenerateTempPath` 在拼接 `GetTempDir()/<documentId>` 后、任何文件系统操作前过 `ValidateAndNormalizePath`（与 client 侧 `GetTempDir` 流程同惯用法：语法拒绝 `..` + 组件级前缀），空 documentId 显式拒绝，杜绝 `/`、`..` 等字符造成的穿越。
+
+## ValidateAndNormalizePath
+
+路径校验与规范化函数（`common/src/system_utils.cpp`，服务端所有文件路径的强制关卡，14 处调用：storage/client/package/capi 及 document 侧 `GenerateTempPath`）。三段式：(1) **语法级拒绝任何 `..` 组件**——锚点（允许目录）从输入自身父目录推导，`..` 一旦允许解析，锚点即被攻击者重定义，前缀校验恒通过，故必须在 realpath 前拒绝；(2) 父目录 `realpath`（须已存在）；(3) 最终路径对允许目录做**组件级前缀比较**（`lexically_relative`，子串前缀会放行同名前缀相邻目录如 `/a/temp` vs `/a/tempevil`）。修复前缺陷（2026-12 本轮修复）：(1) 缺失——`/temp/../evil` 被规范化为 `/evil` 后放行；(3) 用子串匹配——末组件符号链接指向同名前缀相邻目录时放行。行为收紧：含 `..` 的输入一律拒绝（含良性 `a/../b`），仓库内无调用点依赖该形态（`WriteFileToSandbox` 先以 `fs::path::filename()` 剥离）。

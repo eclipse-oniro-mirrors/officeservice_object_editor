@@ -54,7 +54,8 @@
 
 - DLP fail-closed 不可放松：`CheckIsInDlp/CheckCallerInDlpSandbox` 查询失败一律按“在 DLP 中”处理。`WITH_DLP` 仅在 `system_ability` 与 `frameworks/ndk` 两个目标定义；`client` .so 内的同名代码无该宏，DLP 门槛实际由 NDK 副本执行——改 `common/src/object_editor_config.cpp` 时两处编译环境都要考虑。
 - 新增 IPC 命令必须接入 `CallbackEnter` 的权限矩阵（普通命令 `CONNECT_OBJECTEDITOR_EXTENSION`，StartUIAbility 用 `PERMISSION_SERVER`）与 50 req/s 限流；范围外 code 一律拒绝。
-- 服务端处理任何文件路径前必须过 `SystemUtils::ValidateAndNormalizePath`（父目录 realpath + 前缀校验防沙箱逃逸）；拼接文件名用 `fs::path::filename()` 防穿越（参考 `WriteFileToSandbox`）。
+- 服务端处理任何文件路径前必须过 `SystemUtils::ValidateAndNormalizePath`：入口先语法级拒绝任何 `..` 组件（自推导锚点无法约束穿越，".." 一旦允许解析，前缀校验的允许目录即被攻击者重定义），再父目录 realpath，最终以组件级前缀比较（`lexically_relative`）防沙箱逃逸（子串前缀会放行同名前缀相邻目录）；拼接文件名用 `fs::path::filename()` 防穿越（参考 `WriteFileToSandbox`）。
+- documentId 等跨 IPC 后用作路径片段的标识符必须双重校验：`Unmarshalling` 入口以 `SystemUtils::IsValidUuidFormat` 白名单强制 `GenRandomUuid` 的 UUID v4 格式（仅 `[0-9A-F-]`）；消费点（如 `GenerateTempPath`）在拼接后、文件系统使用前过 `ValidateAndNormalizePath` 做路径级防穿越判断（语法拒绝 `..` + 组件级前缀比较，与 client 侧 `GetTempDir` 流程同惯用法），空标识符显式拒绝。新增消费 documentId 的路径拼接点必须复用后者。
 - 文件后缀入库前过 `IsValidFileExt`（仅字母数字与 `.`，配合 `HasSQLWildcard` 拒绝 `%`/`_`，防 LIKE 注入）；DB 查询一律参数化。
 - Extension 侧新增命令处理必须校验 `IPCSkeleton::GetCallingUid()==OESA_UID(7061)` 或 `callingTokenID==callerTokenId`（参考 `Initial/Close/GetSnapshot` 的双通道校验）。
 - 注册准入依赖 `CheckRequestPermission(bundleName, REGISTER_OBJECTEDITOR_EXTENSION)`：新增注册来源（事件类型）时保持该校验前置。

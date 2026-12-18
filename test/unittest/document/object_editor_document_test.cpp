@@ -934,6 +934,55 @@ HWTEST_F(ObjectEditorDocumentTest, Unmarshalling_004, TestSize.Level1)
     auto res = document_->Unmarshalling(parcel);
     EXPECT_EQ(res, nullptr);
 }
+
+/**
+ * @tc.name Unmarshalling_005
+ * @tc.desc Test Unmarshalling accepts a documentId in GenRandomUuid format
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorDocumentTest, Unmarshalling_005, TestSize.Level1)
+{
+    const std::string validUuid = "01234567-89AB-4CDE-8F01-23456789ABCD";
+    document_->SetDocumentId(validUuid);
+    Parcel parcel;
+    ASSERT_TRUE(document_->Marshalling(parcel));
+    auto res = document_->Unmarshalling(parcel);
+    ASSERT_NE(res, nullptr);
+    EXPECT_EQ(res->GetDocumentId(), validUuid);
+    delete res;
+}
+
+/**
+ * @tc.name Unmarshalling_006
+ * @tc.desc Test Unmarshalling rejects documentId with path traversal payload
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorDocumentTest, Unmarshalling_006, TestSize.Level1)
+{
+    document_->SetDocumentId("../evil");
+    Parcel parcel;
+    ASSERT_TRUE(document_->Marshalling(parcel));
+    auto res = document_->Unmarshalling(parcel);
+    EXPECT_EQ(res, nullptr);
+}
+
+/**
+ * @tc.name Unmarshalling_007
+ * @tc.desc Test Unmarshalling rejects documentId not in GenRandomUuid format
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorDocumentTest, Unmarshalling_007, TestSize.Level1)
+{
+    document_->SetDocumentId("test_doc_001");
+    Parcel parcel;
+    ASSERT_TRUE(document_->Marshalling(parcel));
+    EXPECT_EQ(document_->Unmarshalling(parcel), nullptr);
+
+    document_->SetDocumentId("");
+    Parcel emptyIdParcel;
+    ASSERT_TRUE(document_->Marshalling(emptyIdParcel));
+    EXPECT_EQ(document_->Unmarshalling(emptyIdParcel), nullptr);
+}
 }
 }
 }

@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <fcntl.h>
+#include <filesystem>
 #include <gtest/gtest.h>
 #include <fstream>
 #include "hilog_object_editor.h"
@@ -1177,6 +1178,256 @@ HWTEST_F(SystemUtilsTest, GetRealPath_005, TestSize.Level1)
     std::string result = GetRealPath("/tmp/");
     EXPECT_NE(result, "");
     EXPECT_NE(result.find("/"), std::string::npos);
+}
+
+/**
+ * @tc.name IsValidUuidFormat_001
+ * @tc.desc Test IsValidUuidFormat accepts a GenRandomUuid-format v4 UUID
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_001, TestSize.Level1)
+{
+    const std::string validUuid = "01234567-89AB-4CDE-8F01-23456789ABCD";
+    EXPECT_TRUE(IsValidUuidFormat(validUuid));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_002
+ * @tc.desc Test IsValidUuidFormat rejects path traversal payloads
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_002, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat(".."));
+    EXPECT_FALSE(IsValidUuidFormat("../evil"));
+    EXPECT_FALSE(IsValidUuidFormat("../../data/storage"));
+    EXPECT_FALSE(IsValidUuidFormat("a/b"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-8F01-23456789ABC."));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_003
+ * @tc.desc Test IsValidUuidFormat rejects empty string
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_003, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat(""));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_004
+ * @tc.desc Test IsValidUuidFormat rejects lowercase hex (GenRandomUuid emits uppercase only)
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_004, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89ab-4cde-8f01-23456789abcd"));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_005
+ * @tc.desc Test IsValidUuidFormat rejects non-v4 version nibble at position 14
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_005, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-5CDE-8F01-23456789ABCD"));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_006
+ * @tc.desc Test IsValidUuidFormat rejects variant nibble outside 8/9/A/B at position 19
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_006, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-CF01-23456789ABCD"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-DF01-23456789ABCD"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-EF01-23456789ABCD"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-FF01-23456789ABCD"));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_007
+ * @tc.desc Test IsValidUuidFormat rejects wrong total length
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_007, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-8F01-23456789ABC"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-8F01-23456789ABCDE"));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_008
+ * @tc.desc Test IsValidUuidFormat rejects dashes at wrong positions
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_008, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("0123456789AB-4CDE-8F01-23456789ABC-D"));
+    EXPECT_FALSE(IsValidUuidFormat("01234567-89AB-4CDE-8F0123456789ABCD"));
+}
+
+/**
+ * @tc.name IsValidUuidFormat_009
+ * @tc.desc Test IsValidUuidFormat rejects non-hex characters
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, IsValidUuidFormat_009, TestSize.Level1)
+{
+    EXPECT_FALSE(IsValidUuidFormat("G1234567-89AB-4CDE-8F01-23456789ABCD"));
+    std::string withNul = "01234567-89AB-4CDE-8F01-23456789ABC";
+    withNul.push_back('\0');
+    ASSERT_EQ(withNul.size(), static_cast<size_t>(36));
+    EXPECT_FALSE(IsValidUuidFormat(withNul));
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_001
+ * @tc.desc Test ValidateAndNormalizePath rejects parent-dir traversal to an existing target
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_001, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_001";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::filesystem::create_directories(testDir + "/evil", ec);
+    std::string out;
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/../evil", out));
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_002
+ * @tc.desc Test ValidateAndNormalizePath rejects parent-dir traversal to a non-existent target
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_002, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_002";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::string out;
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/../evil", out));
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_003
+ * @tc.desc Test ValidateAndNormalizePath rejects any parent-dir component, even benign ones
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_003, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_003";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir + "/sub", ec);
+    std::string out;
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/sub/../file.doc", out));
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_004
+ * @tc.desc Test ValidateAndNormalizePath rejects a symlink to a sibling dir sharing the name prefix
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_004, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_004";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::filesystem::create_directories(testDir + "/tempevil", ec);
+    { std::ofstream f(testDir + "/tempevil/secret"); f << "x"; }
+    std::filesystem::create_symlink(testDir + "/tempevil/secret", tempDir + "/ln", ec);
+    std::string out;
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/ln", out));
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_005
+ * @tc.desc Test ValidateAndNormalizePath accepts an existing file and canonicalizes it
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_005, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_005";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    { std::ofstream f(tempDir + "/file.doc"); f << "x"; }
+    std::string out;
+    EXPECT_TRUE(ValidateAndNormalizePath(tempDir + "/file.doc", out));
+    EXPECT_EQ(out, tempDir + "/file.doc");
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_006
+ * @tc.desc Test ValidateAndNormalizePath accepts a non-existent file in an existing dir
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_006, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_006";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::string out;
+    EXPECT_TRUE(ValidateAndNormalizePath(tempDir + "/newfile.doc", out));
+    EXPECT_EQ(out, tempDir + "/newfile.doc");
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_007
+ * @tc.desc Test ValidateAndNormalizePath rejects empty input, trailing parent-dir and missing parent
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_007, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_007";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::string out;
+    EXPECT_FALSE(ValidateAndNormalizePath("", out));
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/..", out));
+    EXPECT_FALSE(ValidateAndNormalizePath(tempDir + "/nope/file", out));
+    std::filesystem::remove_all(testDir, ec);
+}
+
+/**
+ * @tc.name ValidateAndNormalizePath_008
+ * @tc.desc Test ValidateAndNormalizePath accepts a directory path itself
+ * @tc.type FUNC
+ */
+HWTEST_F(SystemUtilsTest, ValidateAndNormalizePath_008, TestSize.Level1)
+{
+    const std::string testDir = "/data/local/tmp/oe_test_vanp_008";
+    const std::string tempDir = testDir + "/temp";
+    std::error_code ec;
+    std::filesystem::remove_all(testDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+    std::string out;
+    EXPECT_TRUE(ValidateAndNormalizePath(tempDir + "/", out));
+    EXPECT_EQ(out, tempDir);
+    std::filesystem::remove_all(testDir, ec);
 }
 
 }
