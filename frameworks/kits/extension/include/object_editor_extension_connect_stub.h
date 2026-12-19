@@ -25,7 +25,7 @@ namespace AbilityRuntime {
 class ObjectEditorExtension;
 
 /**
- * @brief The IPC stub handed to AMS/SA on ObjectEditorExtension::OnConnect.
+ * @brief The IPC stub handed ObjectEditorExtension::OnConnect.
  *
  * Ownership invariant: the extension object is managed exclusively by the runtime's std::shared_ptr chain
  * (ExtensionAbilityThread::currentExtension_ + ExtensionImpl::extension_),
@@ -36,7 +36,7 @@ class ObjectEditorExtension;
  * runtime still holds shared_ptr references, and the later final release
  * deletes freed memory (double delete, cppcrash in ~ExtensionImpl). This stub
  * is therefore a separate object that only forwards calls through a
- * weak_ptr: if AMS cleans the ability before the SA drops the proxy, every
+ * weak_ptr: if cleans the ability before the SA drops the proxy, every
  * call degrades to a clean EXTENSION_NULL_POINTER instead of touching freed
  * memory.
  */

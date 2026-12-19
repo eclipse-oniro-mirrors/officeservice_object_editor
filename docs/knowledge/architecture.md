@@ -73,6 +73,8 @@ Cli --> Doc
 
 编辑与快照：客户端 `DoEdit(documentId)` 直连 Extension → `onDoEditFunc` → 应用经 `ObjectEditorExtensionContext::StartAbility` 反向走 SA 的 `StartUIAbility`（want 的 bundleName 必须等于调用方 bundle）拉起 UIAbility；快照由应用 `SetSnapshot` 写 PNG 到授权路径，客户端 `GetSnapshot` 解码。
 
+StartUIAbility 安全约束：**双路径 + 补偿控制** 强制 OESA uid、extensionToken 必须解析为真实 CONTENT_EMBED 扩展、want bundle 匹配、**目标必须 UIAbility（PAGE 类型）**、**hostPid 必须前台**（防后台拉起+自动回前台）。
+
 回收链：正常停止 `StopWork` → SA `Close` → `DisconnectAbility`；异常：客户端死亡由 `ObjectEditorClientDeathRecipient` 触发 Stop；Extension 死亡由客户端死亡监听查停止原因（`SA_CLEAN_IDLE` 静默）后回调 `OnError`；空闲：每连接 20s 定时器（锁屏容忍一轮）探测编辑状态后停用；SA 自身 600s 无 IPC 且无连接则 `UnloadSystemAbility`。
 
 ### 非功能设计
@@ -139,5 +141,5 @@ Cli --> Doc
   - **what**：`auto-restart=false`、`OnIdle()` 空实现；退出唯一生效机制是自管理定时器 `UnloadSystemAbility`。
   - **why**：进程崩溃后不自动重启是有意设计——依赖客户端下一次 `LoadSystemAbility`（5s 上限）按需恢复，避免空转。
 - **Extension 所有权单一化边界**
-  - **what**：extension 对象只由 runtime `shared_ptr` 链管理；交付给 AMS/SA 的 IPC stub 是独立小对象 `ObjectEditorExtensionConnectStub`，两者仅以 `weak_ptr` 关联（见宪法 25）。
-  - **why**：binder driver 按 RefBase 强计数管理 stub（SA 释放代理 → `delete this`）；若 stub 即 extension 本体，"SA 连接销毁"与"AMS ability 清理"两个异步事件会各自触发一次 delete——双重所有权 → `~ExtensionImpl` 最终 release 二次 delete 崩溃（faultlogger 实证）。
+  - **what**：extension 对象只由 runtime `shared_ptr` 链管理；交付的 IPC stub 是独立小对象 `ObjectEditorExtensionConnectStub`，两者仅以 `weak_ptr` 关联（见宪法 25）。
+  - **why**：binder driver 按 RefBase 强计数管理 stub（SA 释放代理 → `delete this`）；若 stub 即 extension 本体，"SA 连接销毁"与"ability 清理"两个异步事件会各自触发一次 delete——双重所有权 → `~ExtensionImpl` 最终 release 二次 delete 崩溃（faultlogger 实证）。

@@ -124,6 +124,7 @@ ohos_unittest("object_editor_manager_system_ability_test") {
     "os_account:os_account_innerkits",
     "cJSON:cjson",
     "bundle_framework:appexecfwk_core",
+    "bundle_framework:appexecfwk_base",
     "bundle_framework:bundle_napi_common",
     "napi:ace_napi",
     "udmf:utd_client",

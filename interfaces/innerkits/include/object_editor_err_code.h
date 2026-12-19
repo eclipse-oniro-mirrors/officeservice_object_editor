@@ -75,6 +75,7 @@ enum ObjectEditorManagerErrCode : int32_t {
     SA_CHECK_CLIENT_FILE_VALID_FAILED,
     SA_ERR_IN_DLP_SANDBOX,
     SA_ERR_INVALID_USERID,
+    SA_ERR_CAPABILITY_NOT_SUPPORT,
 };
 
 enum ObjectorEditorExtensionErrCode : int32_t {

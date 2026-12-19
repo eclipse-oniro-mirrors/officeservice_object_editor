@@ -1024,7 +1024,7 @@ HWTEST_F(ObjectEditorExtensionTest, OnConnect_001, TestSize.Level1)
 
 /**
  * @tc.name OnConnect_002
- * @tc.desc A binder-held stub may outlive the extension (AMS cleans the
+ * @tc.desc A binder-held stub may outlive the extension (cleans the
  *          ability while the SA still holds the proxy); calls through the
  *          stub must then return a clean error, never touch freed memory.
  *          Regression for the extension-process cppcrash: handing out the

@@ -73,6 +73,7 @@ const std::map<int32_t, ContentEmbed_ErrorCode> ERROR_CODE_MAP {
     {ObjectEditorManagerErrCode::SA_CHECK_CLIENT_FILE_VALID_FAILED, CE_ERR_FILE_NOT_GRANT},
     {ObjectEditorManagerErrCode::SA_ERR_IN_DLP_SANDBOX, CE_ERR_IN_DLP_SANDBOX},
     {ObjectEditorManagerErrCode::SA_ERR_INVALID_USERID, CE_ERR_PARAM_INVALID},
+    {ObjectEditorManagerErrCode::SA_ERR_CAPABILITY_NOT_SUPPORT, CE_ERR_SYSTEM_ABNORMAL},
 // ObjectorEditorExtensionErrCode
     {ObjectorEditorExtensionErrCode::EXTENSION_CAPABILITY_NOT_SUPPORT, CE_ERR_EXTENSION_NOT_SUPPORT},
     {ObjectorEditorExtensionErrCode::EXTENSION_NULL_POINTER, CE_ERR_EXTENSION_ERROR},

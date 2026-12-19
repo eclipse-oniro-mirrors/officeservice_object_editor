@@ -19,6 +19,7 @@
 #include "mock_hilog.h"
 #include "mock_message_parcel.h"
 #include "mock_object_editor_client_callback.h"
+#include "object_editor_config.h"
 #include "object_editor_document.h"
 #include "object_editor_manager_stub.h"
 #include "object_editor_manager_system_ability.h"
@@ -101,6 +102,9 @@ void ObjectEditorManagerStubTest::SetUp()
     logMsg.clear();
     LOG_SetCallback(MyLogCallback);
     MockMessageParcel::ClearAllErrorFlag();
+    ObjectEditorConfig &config = ObjectEditorConfig::GetInstance();
+    config.isSupportObjectEditor_.isLoaded = true;
+    config.isSupportObjectEditor_.value = true;
 }
 
 void ObjectEditorManagerStubTest::TearDown() {}
@@ -332,6 +336,9 @@ HWTEST_F(ObjectEditorManagerStubTest, HandleStartObjectEditorExtension_clientCal
     std::u16string descriptor = stub_->GetDescriptor();
     data.WriteInterfaceToken(descriptor);
     MockMessageParcel::AddInt32Cache(1);
+    // The mock feeds every ReadString with this primed value; Unmarshalling
+    // rejects a documentId that is not a v4 UUID.
+    data.WriteString("01234567-89AB-4CDE-8F01-23456789ABCD");
     MockMessageParcel::SetWriteRemoteObjectErrorFlag(false);
     int32_t ret = stub_->OnRemoteRequestInner(code, data, reply, option);
     EXPECT_EQ(ret, ERR_INVALID_DATA);
@@ -353,6 +360,9 @@ HWTEST_F(ObjectEditorManagerStubTest, HandleStartObjectEditorExtension_clientCal
     std::u16string descriptor = stub_->GetDescriptor();
     data.WriteInterfaceToken(descriptor);
     MockMessageParcel::AddInt32Cache(1);
+    // The mock feeds every ReadString with this primed value; Unmarshalling
+    // rejects a documentId that is not a v4 UUID.
+    data.WriteString("01234567-89AB-4CDE-8F01-23456789ABCD");
     sptr<IObjectEditorManager> clientCb = sptr<ObjectEditorManagerSystemAbility>::MakeSptr();
     EXPECT_NE(clientCb->AsObject(), nullptr);
     data.WriteRemoteObject(clientCb->AsObject());

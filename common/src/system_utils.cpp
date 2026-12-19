@@ -356,8 +356,6 @@ bool ValidateAndNormalizePath(const std::string &inputPath, std::string &canonic
     if (finalPath != nullptr) {
         std::string finalStr(finalPath.get());
         std::string canonicalDirStr(canonicalDirPath.get());
-        // 验证最终路径仍以允许的目录为前缀（组件级比较，子串前缀会放行同名前缀的
-        // 相邻目录，如 /a/temp 与 /a/tempevil）
         std::filesystem::path relPath = std::filesystem::path(finalStr).lexically_relative(canonicalDirStr);
         if (relPath.empty() || *relPath.begin() == PARENT_DIR_COMPONENT) {
             OBJECT_EDITOR_LOGE(ObjectEditorDomain::COMMON, "path escaped sandbox");

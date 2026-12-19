@@ -27,7 +27,9 @@
 #include "mock_object_editor_client_callback.h"
 #include "stub.h"
 #include "accesstoken_kit.h"
+#include "ability_info.h"
 #include "object_editor_permission_utils.h"
+#include "object_editor_bms_utils.h"
 #define protected public
 #define private public
 #include "object_editor_config.h"
@@ -111,7 +113,7 @@ static bool WaitForObservers(size_t expected, int32_t timeoutMs)
     return false;
 }
 
-// Delivers the asynchronous connect result the real AAMS would send on a
+// Delivers the asynchronous connect result the real ability would send on a
 // binder thread, releasing the waiting DoConnect of every captured
 // connection with the same mock remote (AAFwk reuses one remote for the
 // same extension, which is what makes the pre-fix map insert collide).
@@ -1323,6 +1325,252 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_003, TestSize.Leve
     int32_t clientPid = 0;
     ErrCode ret = sa_->StartUIAbility(want, token, clientPid);
     EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+}
+
+// Captured forwarded launches from StartUIAbility. Both forwarding paths get a
+// sanitized Want (clears ohos.multiwindow.* only for non-system callers and
+// this SA IS one; the content-embed control key is SA-internal). The dedicated
+// OEExt entry point additionally carries the extension token and host pid its
+// ValidateCaller chain (uid, content-embed identity, want bundle match, hostPid
+// foreground) needs; the plain path is locally gated by BMS type check + the
+// process foreground check, mirroring that chain.
+static std::vector<AAFwk::Want> gOEExtWants;
+static std::vector<sptr<IRemoteObject>> gOEExtTokens;
+static std::vector<int32_t> gOEExtPids;
+static std::mutex g_oeExtMutex;
+static std::vector<AAFwk::Want> gPlainStartWants;
+static ErrCode g_OEExtReturn = ERR_OK;
+static AppExecFwk::AbilityType gResolvedAbilityType = AppExecFwk::AbilityType::PAGE;
+static bool g_isProcessForeground = true;
+
+static ErrCode MockOEExtCapture(AAFwk::AbilityManagerClient *client, const AAFwk::Want &want,
+    sptr<IRemoteObject> callerToken, int32_t hostPid, const std::string &specifiedFlag)
+{
+    (void)client;
+    (void)specifiedFlag;
+    std::lock_guard<std::mutex> lock(g_oeExtMutex);
+    gOEExtWants.push_back(want);
+    gOEExtTokens.push_back(callerToken);
+    gOEExtPids.push_back(hostPid);
+    return g_OEExtReturn;
+}
+
+static ErrCode MockPlainStartAbilityCapture(AAFwk::AbilityManagerClient *client, const AAFwk::Want &want,
+    int requestCode, int32_t userId, uint64_t specifiedFullTokenId)
+{
+    (void)client;
+    (void)requestCode;
+    (void)userId;
+    (void)specifiedFullTokenId;
+    std::lock_guard<std::mutex> lock(g_oeExtMutex);
+    gPlainStartWants.push_back(want);
+    return ERR_OK;
+}
+
+static bool MockQueryAbilityInfoForStartUI(const AAFwk::Want &want, AppExecFwk::AbilityInfo &abilityInfo)
+{
+    (void)want;
+    abilityInfo.type = gResolvedAbilityType;
+    return true;
+}
+
+static bool MockIsProcessForeground(int32_t clientPid)
+{
+    (void)clientPid;
+    return g_isProcessForeground;
+}
+
+static void ResetStartUIAbilityCapture()
+{
+    std::lock_guard<std::mutex> lock(g_oeExtMutex);
+    gOEExtWants.clear();
+    gOEExtTokens.clear();
+    gOEExtPids.clear();
+    gPlainStartWants.clear();
+    g_OEExtReturn = ERR_OK;
+    gResolvedAbilityType = AppExecFwk::AbilityType::PAGE;
+    g_isProcessForeground = true;
+}
+
+/**
+ * @tc.name: StartUIAbility_004
+ * @tc.desc: Test StartUIAbility keeps the plain StartAbility path when the caller sets the
+ *           content-embed flag false, but only after stripping system-only Want params
+ * @tc.type: FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_004, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
+    stub.set(ADDR(&ObjectEditorManagerSystemAbility::IsProcessForeground), MockIsProcessForeground);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    want->SetParam("ohos.multiwindow.appLabel", std::string("forged label"));
+    want->SetParam("ohos.multiwindow.sourceBundleName", std::string("forged.bundle"));
+    want->SetParam("ohos.multiwindow.sourceAbilityName", std::string("ForgedAbility"));
+    want->SetParam("ohos.multiwindow.suggestionSource", 7);
+    want->SetParam("ohos.contentEmbed.isRunningInContentEmbedProcess", false);
+    want->SetParam("specifiedFlag", std::string("editor-instance"));
+    want->SetParam(AAFwk::Want::PARM_LAUNCH_REASON_MESSAGE, std::string("ReasonMessage_Notification"));
+    want->SetParam(AAFwk::Want::PARAM_SET_URI_WITH_ORIGIN_STRING, true);
+    want->SetUri("https://docs.example.com/report.xlsx");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    int32_t clientPid = 4321;
+    ErrCode ret = sa_->StartUIAbility(want, token, clientPid);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_OK);
+    EXPECT_TRUE(gOEExtWants.empty());
+    ASSERT_EQ(gPlainStartWants.size(), static_cast<size_t>(1));
+    EXPECT_EQ(gPlainStartWants[0].GetElement().GetBundleName(), "test_client");
+    EXPECT_EQ(gPlainStartWants[0].GetElement().GetAbilityName(), "EditorUIAbility");
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter("ohos.multiwindow.appLabel"));
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter("ohos.multiwindow.sourceBundleName"));
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter("ohos.multiwindow.sourceAbilityName"));
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter("ohos.multiwindow.suggestionSource"));
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter(AAFwk::Want::PARAM_SET_URI_WITH_ORIGIN_STRING));
+    EXPECT_FALSE(gPlainStartWants[0].HasParameter(AAFwk::Want::PARM_LAUNCH_REASON_MESSAGE));
+    EXPECT_EQ(gPlainStartWants[0].GetUriString(), "https://docs.example.com/report.xlsx");
+}
+
+/**
+ * @tc.name: StartUIAbility_005
+ * @tc.desc: Test StartUIAbility rejects a want without abilityName before forwarding
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_005, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+    EXPECT_EQ(gOEExtWants.size(), static_cast<size_t>(0));
+}
+
+/**
+ * @tc.name: StartUIAbility_006
+ * @tc.desc: Test StartUIAbility rejects a non-UIAbility target on the plain StartAbility path
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_006, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
+    gResolvedAbilityType = AppExecFwk::AbilityType::EXTENSION;
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "MaliciousServiceExtension");
+    want->SetParam("ohos.contentEmbed.isRunningInContentEmbedProcess", false);
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+    EXPECT_TRUE(gOEExtWants.empty());
+    EXPECT_TRUE(gPlainStartWants.empty());
+}
+
+/**
+ * @tc.name: StartUIAbility_007
+ * @tc.desc: Test StartUIAbility rejects the plain path when the client process is background
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_007, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
+    stub.set(ADDR(&ObjectEditorManagerSystemAbility::IsProcessForeground), MockIsProcessForeground);
+    g_isProcessForeground = false;
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    want->SetParam("ohos.contentEmbed.isRunningInContentEmbedProcess", false);
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED);
+    EXPECT_TRUE(gOEExtWants.empty());
+    EXPECT_TRUE(gPlainStartWants.empty());
+}
+
+/**
+ * @tc.name: StartUIAbility_008
+ * @tc.desc: Test StartUIAbility default path launches via StartAbilityByOEExt with a sanitized
+ *           Want, the extension token and the host pid
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_008, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    want->SetParam("ohos.multiwindow.appLabel", std::string("forged label"));
+    want->SetParam("ohos.multiwindow.sourceBundleName", std::string("forged.bundle"));
+    want->SetParam("ohos.multiwindow.sourceAbilityName", std::string("ForgedAbility"));
+    want->SetParam("ohos.multiwindow.suggestionSource", 7);
+    want->SetParam("specifiedFlag", std::string("editor-instance"));
+    want->SetParam("editor.docId", std::string("01234567-89AB-4CDE-8F01-23456789ABCD"));
+    want->SetParam(AAFwk::Want::PARM_LAUNCH_REASON_MESSAGE, std::string("ReasonMessage_DesktopIcon"));
+    want->SetParam(AAFwk::Want::PARAM_SET_URI_WITH_ORIGIN_STRING, true);
+    want->SetUri("1nvalid-scheme://evil");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    int32_t clientPid = 4321;
+    ErrCode ret = sa_->StartUIAbility(want, token, clientPid);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_OK);
+    EXPECT_TRUE(gPlainStartWants.empty());
+    ASSERT_EQ(gOEExtWants.size(), static_cast<size_t>(1));
+    EXPECT_EQ(gOEExtPids[0], clientPid);
+    EXPECT_EQ(gOEExtTokens[0].GetRefPtr(), token.GetRefPtr());
+    EXPECT_EQ(gOEExtWants[0].GetElement().GetBundleName(), "test_client");
+    EXPECT_EQ(gOEExtWants[0].GetElement().GetAbilityName(), "EditorUIAbility");
+    EXPECT_FALSE(gOEExtWants[0].HasParameter("ohos.multiwindow.appLabel"));
+    EXPECT_FALSE(gOEExtWants[0].HasParameter("ohos.multiwindow.sourceBundleName"));
+    EXPECT_FALSE(gOEExtWants[0].HasParameter("ohos.multiwindow.sourceAbilityName"));
+    EXPECT_FALSE(gOEExtWants[0].HasParameter("ohos.multiwindow.suggestionSource"));
+    EXPECT_FALSE(gOEExtWants[0].HasParameter(AAFwk::Want::PARAM_SET_URI_WITH_ORIGIN_STRING));
+    EXPECT_FALSE(gOEExtWants[0].HasParameter(AAFwk::Want::PARM_LAUNCH_REASON_MESSAGE));
+    EXPECT_TRUE(gOEExtWants[0].GetUriString().empty());
+    EXPECT_EQ(gOEExtWants[0].GetParams().GetStringParam("specifiedFlag"), "editor-instance");
+    EXPECT_EQ(gOEExtWants[0].GetParams().GetStringParam("editor.docId"), "01234567-89AB-4CDE-8F01-23456789ABCD");
+}
+
+/**
+ * @tc.name: StartUIAbility_009
+ * @tc.desc: Test StartUIAbility maps a StartAbilityByOEExt failure to SA_START_UIABILITY_FAILED
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_009, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    {
+        std::lock_guard<std::mutex> lock(g_oeExtMutex);
+        g_OEExtReturn = 1; // any non-ERR_OK from the dedicated entry point
+    }
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED);
+    ResetStartUIAbilityCapture();
 }
 
 /**
