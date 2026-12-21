@@ -197,6 +197,18 @@ HWTEST_F(ObjectEditorConnectionTest, StartConnect_002, TestSize.Level1)
 }
 
 /**
+ * @tc.name: GetClientPid_001
+ * @tc.desc: Test GetClientPid returns 0 before any successful connect
+ * @tc.type: FUNC
+ */
+HWTEST_F(ObjectEditorConnectionTest, GetClientPid_001, TestSize.Level1)
+{
+    sptr<ObjectEditorConnection> conn = sptr<ObjectEditorConnection>::MakeSptr();
+    ASSERT_NE(conn, nullptr);
+    EXPECT_EQ(conn->GetClientPid(), 0);
+}
+
+/**
  * @tc.name: Constructor_001
  * @tc.desc: Test ObjectEditorConnection constructor
  * @tc.type: FUNC

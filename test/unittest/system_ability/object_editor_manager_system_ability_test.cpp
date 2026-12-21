@@ -17,6 +17,7 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
@@ -1392,6 +1393,18 @@ static void ResetStartUIAbilityCapture()
     g_isProcessForeground = true;
 }
 
+// Seeds connectionMap_ with one live-connection lookalike for StartUIAbility
+// validation: extensionBundleName is the caller bundle the GetHapTokenInfo
+// mock reports and clientPid is the pid StartUIAbility must match. The
+// connection is default-constructed (no timer thread, no proxy).
+static void SeedStartUIAbilityConnection(const std::string &extensionBundleName, int32_t clientPid)
+{
+    auto connection = sptr<ObjectEditorConnection>::MakeSptr();
+    connection->extensionBundleName_ = extensionBundleName;
+    connection->clientPid_ = clientPid;
+    ObjectEditorManagerSystemAbility::connectionMap_[sptr<MockIRemoteObject>::MakeSptr()] = connection;
+}
+
 /**
  * @tc.name: StartUIAbility_004
  * @tc.desc: Test StartUIAbility keeps the plain StartAbility path when the caller sets the
@@ -1408,6 +1421,8 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_004, TestSize.Leve
         int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
     stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
     stub.set(ADDR(&ObjectEditorManagerSystemAbility::IsProcessForeground), MockIsProcessForeground);
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    SeedStartUIAbilityConnection("test_client", 4321);
     auto want = std::make_unique<AAFwk::Want>();
     want->SetElementName("test_client", "EditorUIAbility");
     want->SetParam("ohos.multiwindow.appLabel", std::string("forged label"));
@@ -1434,6 +1449,7 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_004, TestSize.Leve
     EXPECT_FALSE(gPlainStartWants[0].HasParameter(AAFwk::Want::PARAM_SET_URI_WITH_ORIGIN_STRING));
     EXPECT_FALSE(gPlainStartWants[0].HasParameter(AAFwk::Want::PARM_LAUNCH_REASON_MESSAGE));
     EXPECT_EQ(gPlainStartWants[0].GetUriString(), "https://docs.example.com/report.xlsx");
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
 }
 
 /**
@@ -1470,6 +1486,8 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_006, TestSize.Leve
         int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
     stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
     gResolvedAbilityType = AppExecFwk::AbilityType::EXTENSION;
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    SeedStartUIAbilityConnection("test_client", 4321);
     auto want = std::make_unique<AAFwk::Want>();
     want->SetElementName("test_client", "MaliciousServiceExtension");
     want->SetParam("ohos.contentEmbed.isRunningInContentEmbedProcess", false);
@@ -1478,6 +1496,7 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_006, TestSize.Leve
     EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
     EXPECT_TRUE(gOEExtWants.empty());
     EXPECT_TRUE(gPlainStartWants.empty());
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
 }
 
 /**
@@ -1496,6 +1515,8 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_007, TestSize.Leve
     stub.set(ADDR(&ObjectEditorBmsUtils::QueryAbilityInfo), MockQueryAbilityInfoForStartUI);
     stub.set(ADDR(&ObjectEditorManagerSystemAbility::IsProcessForeground), MockIsProcessForeground);
     g_isProcessForeground = false;
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    SeedStartUIAbilityConnection("test_client", 4321);
     auto want = std::make_unique<AAFwk::Want>();
     want->SetElementName("test_client", "EditorUIAbility");
     want->SetParam("ohos.contentEmbed.isRunningInContentEmbedProcess", false);
@@ -1504,6 +1525,7 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_007, TestSize.Leve
     EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED);
     EXPECT_TRUE(gOEExtWants.empty());
     EXPECT_TRUE(gPlainStartWants.empty());
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
 }
 
 /**
@@ -1518,6 +1540,8 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_008, TestSize.Leve
     Stub stub;
     stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
     stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    SeedStartUIAbilityConnection("test_client", 4321);
     auto want = std::make_unique<AAFwk::Want>();
     want->SetElementName("test_client", "EditorUIAbility");
     want->SetParam("ohos.multiwindow.appLabel", std::string("forged label"));
@@ -1548,6 +1572,7 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_008, TestSize.Leve
     EXPECT_TRUE(gOEExtWants[0].GetUriString().empty());
     EXPECT_EQ(gOEExtWants[0].GetParams().GetStringParam("specifiedFlag"), "editor-instance");
     EXPECT_EQ(gOEExtWants[0].GetParams().GetStringParam("editor.docId"), "01234567-89AB-4CDE-8F01-23456789ABCD");
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
 }
 
 /**
@@ -1565,12 +1590,91 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_009, TestSize.Leve
     Stub stub;
     stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
     stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    SeedStartUIAbilityConnection("test_client", 4321);
     auto want = std::make_unique<AAFwk::Want>();
     want->SetElementName("test_client", "EditorUIAbility");
     const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
     ErrCode ret = sa_->StartUIAbility(want, token, 4321);
     EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED);
     ResetStartUIAbilityCapture();
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+}
+
+/**
+ * @tc.name: StartUIAbility_010
+ * @tc.desc: Test StartUIAbility rejects a null extension token even with a live connection
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_010, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    // The seeded connection matches the caller bundle and pid, so a null
+    // extension token is the only failing condition.
+    SeedStartUIAbilityConnection("test_client", 4321);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    ErrCode ret = sa_->StartUIAbility(want, nullptr, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+    EXPECT_TRUE(gOEExtWants.empty());
+    EXPECT_TRUE(gPlainStartWants.empty());
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+}
+
+/**
+ * @tc.name: StartUIAbility_011
+ * @tc.desc: Test StartUIAbility rejects a caller with no live connection for its bundle and pid
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_011, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    // Empty map: no live object editor connection exists at all.
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+    EXPECT_TRUE(gOEExtWants.empty());
+    EXPECT_TRUE(gPlainStartWants.empty());
+}
+
+/**
+ * @tc.name: StartUIAbility_012
+ * @tc.desc: Test StartUIAbility rejects a live connection whose recorded client pid differs
+ * @tc.type FUNC
+ */
+HWTEST_F(ObjectEditorManagerSystemAbilityTest, StartUIAbility_012, TestSize.Level1)
+{
+    ResetStartUIAbilityCapture();
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
+    Stub stub;
+    stub.set(ADDR(&Security::AccessToken::AccessTokenKit::GetHapTokenInfo), MockGetHapTokenInfoForConnect);
+    stub.set(ADDR(&AAFwk::AbilityManagerClient::StartAbilityByOEExt), MockOEExtCapture);
+    stub.set(ADDR(static_cast<ErrCode(AAFwk::AbilityManagerClient::*)(const AAFwk::Want &,
+        int, int32_t, uint64_t)>(&AAFwk::AbilityManagerClient::StartAbility)), MockPlainStartAbilityCapture);
+    // Bundle matches the caller but the recorded pid differs from the request.
+    SeedStartUIAbilityConnection("test_client", 9999);
+    auto want = std::make_unique<AAFwk::Want>();
+    want->SetElementName("test_client", "EditorUIAbility");
+    const sptr<IRemoteObject> token = sptr<MockIRemoteObject>::MakeSptr();
+    ErrCode ret = sa_->StartUIAbility(want, token, 4321);
+    EXPECT_EQ(ret, ObjectEditorManagerErrCode::SA_INVALID_PARAMETER);
+    EXPECT_TRUE(gOEExtWants.empty());
+    EXPECT_TRUE(gPlainStartWants.empty());
+    ObjectEditorManagerSystemAbility::connectionMap_.clear();
 }
 
 /**
@@ -1922,6 +2026,10 @@ HWTEST_F(ObjectEditorManagerSystemAbilityTest, ConnectObjectEditorExtAbilityConc
     ASSERT_NE(entry, ObjectEditorManagerSystemAbility::connectionMap_.end());
     EXPECT_EQ(entry->second.GetRefPtr(),
         static_cast<ObjectEditorConnection *>(gConnectObservers[0].GetRefPtr()));
+    // DoConnect records the caller pid on success; the mocked connect
+    // completes on this process, so the recorded pid is this process's pid
+    // (the field defaults to 0 before any successful connect).
+    EXPECT_EQ(entry->second->GetClientPid(), getpid());
     ReleaseConnectObservers(mockRemote);
 }
 

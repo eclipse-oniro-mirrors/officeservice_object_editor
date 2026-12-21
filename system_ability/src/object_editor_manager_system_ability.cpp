@@ -812,11 +812,51 @@ ErrCode ObjectEditorManagerSystemAbility::StartUIAbility(const std::unique_ptr<A
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "want ability name is empty");
         return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
     }
+    ErrCode err = CheckStartUIAbilityCaller(extensionToken, callerBundleName, clientPid);
+    if (err != ObjectEditorManagerErrCode::SA_OK) {
+        return err;
+    }
+    SanitizeForwardedWant(want);
+    return LaunchUIAbility(want, extensionToken, clientPid);
+}
+
+ErrCode ObjectEditorManagerSystemAbility::CheckStartUIAbilityCaller(sptr<IRemoteObject> extensionToken,
+    const std::string &callerBundleName, int32_t clientPid)
+{
+    if (extensionToken == nullptr || clientPid <= 0) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "extension token is nullptr or client pid is invalid");
+        return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
+    }
+    // The caller must be an OE extension this SA actually connected for that
+    // client: match the connection map by the caller's own bundle (an
+    // extension process calls this with its own identity) and the client pid
+    // recorded when the connection was established. Rejects stale or
+    // disconnected extension processes before anything is forwarded under
+    // the SA's system identity. Pure field reads under the leaf map mutex,
+    // same shape as CheckConnectionLimit (constitution 20).
+    std::lock_guard<std::mutex> lock(connectionMapMutex_);
+    for (const auto &pair : connectionMap_) {
+        if (pair.second == nullptr) {
+            continue;
+        }
+        if (pair.second->GetExtensionBundleName() == callerBundleName &&
+            pair.second->GetClientPid() == clientPid) {
+            return ObjectEditorManagerErrCode::SA_OK;
+        }
+    }
+    OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA,
+        "no live connection for caller bundle %{private}s with client pid %{public}d",
+        callerBundleName.c_str(), clientPid);
+    return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
+}
+
+void ObjectEditorManagerSystemAbility::SanitizeForwardedWant(const std::unique_ptr<AAFwk::Want> &want)
+{
     // The Want is caller-controlled but forwarded under the SA's system identity:
     // strip the params only clears for non-system callers, plus the SA-internal
-    // launch-mode control key the target ability must never observe. Read the
-    // launch-mode key first: it selects the forwarding path below.
-    bool isSameProc = want->GetBoolParam(CONTENT_EMBED_SAME_PROCESS_FLAG, true);
+    // launch-mode control key the target ability must never observe. The
+    // launch-mode key itself survives this pass: LaunchUIAbility reads it to
+    // select the forwarding path.
     want->RemoveParam(WINDOW_PARAM_SUGGESTION_SOURCE);
     want->RemoveParam(WINDOW_PARAM_APP_LABEL);
     want->RemoveParam(WINDOW_PARAM_SOURCE_BUNDLE_NAME);
@@ -837,17 +877,18 @@ ErrCode ObjectEditorManagerSystemAbility::StartUIAbility(const std::unique_ptr<A
         want->RemoveParam(Want::PARAM_SET_URI_WITH_ORIGIN_STRING);
         want->SetUri(want->GetUriString());
     }
-    return LaunchUIAbility(want, extensionToken, clientPid, isSameProc);
 }
 
 ErrCode ObjectEditorManagerSystemAbility::LaunchUIAbility(const std::unique_ptr<AAFwk::Want> &want,
-    const sptr<IRemoteObject> &extensionToken, int32_t clientPid, bool isSameProc)
+    const sptr<IRemoteObject> &extensionToken, int32_t clientPid)
 {
     auto abilityManagerClient = AAFwk::AbilityManagerClient::GetInstance();
     if (abilityManagerClient == nullptr) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "ability manager client is null");
         return ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED;
     }
+    // The SA-internal launch-mode control key selects the forwarding path.
+    bool isSameProc = want->GetBoolParam(CONTENT_EMBED_SAME_PROCESS_FLAG, true);
     ErrCode err = ERR_OK;
     if (isSameProc) {
         // Embedded path: the dedicated entry point's validation chain enforces the

@@ -34,6 +34,7 @@
 | 宪法条目的完整论据、锁序链与已知边界 | [宪法全文](docs/knowledge/constitution.md) |
 | 三条 IPC 通道（Manager 9 命令 / Extension 7 命令 / Callback 4 命令） | `interfaces/innerkits/include/iobject_editor_manager.h` → `object_editor_manager_stub.cpp`（手写分发表） |
 | 会话建立全流程（StartWork → SA 路由 → AMS 拉起 → Initial） | `client/src/object_editor_client.cpp` → `system_ability/src/object_editor_manager_system_ability.cpp` |
+| StartUIAbility 校验（extensionToken/clientPid/存活连接匹配） | `object_editor_manager_system_ability.cpp`（StartUIAbility）→ `object_editor_connection.cpp`（`clientPid_`，DoConnect 记录） |
 | 格式选择策略（默认应用/最新注册/diversion/通用包） | `GetObjectEditorFormat` + `HandleDefaultAppFormatPolicy`（`object_editor_manager_system_ability.cpp`） |
 | 注册数据入库与 BMS 事件 | `database/src/object_editor_manager_database.cpp` → `object_editor_manager_utils.cpp`（`content_embed_config` 解析） |
 | CFB 复合文档读写 | `document/src/storage.cpp`（`StorageIO::Load/Flush`）→ `dirtree.cpp` → `stream.cpp` |
