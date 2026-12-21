@@ -28,6 +28,10 @@
 #include "common_func.h"
 #include "utd_client.h"
 
+#include "ability_info.h"
+#include "app_mgr_client.h"
+#include "running_process_info.h"
+
 #include "appexecfwk_errors.h"
 #include "iservice_registry.h"
 #include "common_event_manager.h"
@@ -42,6 +46,7 @@
 #include "object_editor_manager_system_ability.h"
 #include "object_editor_manager_utils.h"
 #include "object_editor_permission_utils.h"
+#include "object_editor_bms_utils.h"
 #include "system_utils.h"
 #include "user_mgr.h"
 #include "hisysevent.h"
@@ -58,6 +63,14 @@ constexpr int32_t MAX_REQUEST_COUNT = 50;
 constexpr int32_t WINDOW_SIZE_MS = 1000;
 constexpr int32_t APP_INDEX_MAIN = 0;
 constexpr int ILLEGAL_REQUEST_CODE = -1;
+// System-only Want params clears only for non-system callers; this SA IS a
+// system caller, so it must strip them itself before forwarding a caller Want.
+constexpr const char* WINDOW_PARAM_SUGGESTION_SOURCE = "ohos.multiwindow.suggestionSource";
+constexpr const char* WINDOW_PARAM_APP_LABEL = "ohos.multiwindow.appLabel";
+constexpr const char* WINDOW_PARAM_SOURCE_BUNDLE_NAME = "ohos.multiwindow.sourceBundleName";
+constexpr const char* WINDOW_PARAM_SOURCE_ABILITY_NAME = "ohos.multiwindow.sourceAbilityName";
+// SA-internal launch-mode control key: the target ability must never observe it.
+constexpr const char* CONTENT_EMBED_SAME_PROCESS_FLAG = "ohos.contentEmbed.isRunningInContentEmbedProcess";
 }
 
 IMPLEMENT_SINGLE_INSTANCE(ObjectEditorManagerSystemAbility);
@@ -795,18 +808,72 @@ ErrCode ObjectEditorManagerSystemAbility::StartUIAbility(const std::unique_ptr<A
             wantBundleName.c_str(), callerBundleName.c_str());
         return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
     }
+    if (want->GetElement().GetAbilityName().empty()) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "want ability name is empty");
+        return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
+    }
+    // The Want is caller-controlled but forwarded under the SA's system identity:
+    // strip the params only clears for non-system callers, plus the SA-internal
+    // launch-mode control key the target ability must never observe. Read the
+    // launch-mode key first: it selects the forwarding path below.
+    bool isSameProc = want->GetBoolParam(CONTENT_EMBED_SAME_PROCESS_FLAG, true);
+    want->RemoveParam(WINDOW_PARAM_SUGGESTION_SOURCE);
+    want->RemoveParam(WINDOW_PARAM_APP_LABEL);
+    want->RemoveParam(WINDOW_PARAM_SOURCE_BUNDLE_NAME);
+    want->RemoveParam(WINDOW_PARAM_SOURCE_ABILITY_NAME);
+    // RemoveUnauthorizedLaunchReasonMessage drops the whitelisted launch-reason
+    // message unless the caller holds PERMISSION_SET_LAUNCH_REASON_MESSAGE or is a
+    // system app or SA; forwarded under this SA's identity a client value would
+    // survive into the target's LaunchParam attribution. The editor flow never sets
+    // it, so strip it fail-closed.
+    want->RemoveParam(Want::PARM_LAUNCH_REASON_MESSAGE);
+    // AbilityManagerStub::SanitizeWantParams clears the origin-string flag
+    // and re-runs the Uri scheme validation only for non-SA, non-system-app
+    // callers; forwarded under this SA's identity the flag would pass the raw,
+    // unvalidated uri through to the target. Mirror that interception here:
+    // drop the flag, then re-set the uri so the Uri constructor re-runs scheme
+    // validation (non-standard scheme is cleared, valid uri is kept).
+    if (want->GetBoolParam(Want::PARAM_SET_URI_WITH_ORIGIN_STRING, false)) {
+        want->RemoveParam(Want::PARAM_SET_URI_WITH_ORIGIN_STRING);
+        want->SetUri(want->GetUriString());
+    }
+    return LaunchUIAbility(want, extensionToken, clientPid, isSameProc);
+}
+
+ErrCode ObjectEditorManagerSystemAbility::LaunchUIAbility(const std::unique_ptr<AAFwk::Want> &want,
+    const sptr<IRemoteObject> &extensionToken, int32_t clientPid, bool isSameProc)
+{
     auto abilityManagerClient = AAFwk::AbilityManagerClient::GetInstance();
     if (abilityManagerClient == nullptr) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "ability manager client is null");
         return ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED;
     }
-    bool isSameProc = want->GetBoolParam("ohos.contentEmbed.isRunningInContentEmbedProcess", true);
     ErrCode err = ERR_OK;
     if (isSameProc) {
+        // Embedded path: the dedicated entry point's validation chain enforces the
+        // caller identity (OESA uid + content-embed extension token), the want
+        // bundle match, the UIAbility-only target type and the host-process
+        // foreground state.
         std::string specifiedFlag = want->GetParams().GetStringParam("specifiedFlag");
         OBJECT_EDITOR_LOGI(ObjectEditorDomain::SA, "specifiedFlag: %{private}s", specifiedFlag.c_str());
         err = abilityManagerClient->StartAbilityByOEExt(*want, extensionToken, clientPid, specifiedFlag);
     } else {
+        // Standalone (non-embedded) path keeps the plain StartAbility call, which
+        // runs under the SA's system identity: ability resolves no callerToken for it
+        // and exempts it from the background-start rules a normal caller would
+        // face, so nothing on the side ability constrains it. Gate it locally to match
+        // the embedded path's guarantees: UIAbility (PAGE) target only, client
+        // process foreground.
+        AppExecFwk::AbilityInfo abilityInfo;
+        if (!ObjectEditorBmsUtils::QueryAbilityInfo(*want, abilityInfo) ||
+            abilityInfo.type != AppExecFwk::AbilityType::PAGE) {
+            OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "target is not a UIAbility or cannot be resolved");
+            return ObjectEditorManagerErrCode::SA_INVALID_PARAMETER;
+        }
+        if (!IsProcessForeground(clientPid)) {
+            OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "client process is not foreground, pid: %{public}d", clientPid);
+            return ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED;
+        }
         err = abilityManagerClient->StartAbility(*want, ILLEGAL_REQUEST_CODE, UserMgr::GetInstance().GetUserId());
     }
     if (err != ERR_OK) {
@@ -814,6 +881,22 @@ ErrCode ObjectEditorManagerSystemAbility::StartUIAbility(const std::unique_ptr<A
         return ObjectEditorManagerErrCode::SA_START_UIABILITY_FAILED;
     }
     return ObjectEditorManagerErrCode::SA_OK;
+}
+
+// noinline: tests hook this via the Stub address patch; an inlined copy at its
+// call site (LaunchUIAbility) would bypass the patch (same-DSO call is
+// inlinable under LTO).
+__attribute__((noinline)) bool ObjectEditorManagerSystemAbility::IsProcessForeground(int32_t clientPid)
+{
+    AppExecFwk::AppMgrClient appMgrClient;
+    AppExecFwk::RunningProcessInfo processInfo;
+    int32_t result = appMgrClient.GetRunningProcessInfoByPid(clientPid, processInfo);
+    if (result != ERR_OK) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "get running process info failed: %{public}d, pid: %{public}d",
+            result, clientPid);
+        return false;
+    }
+    return processInfo.state_ == AppExecFwk::AppProcessState::APP_STATE_FOREGROUND;
 }
 
 bool ObjectEditorManagerSystemAbility::CheckClientFileValid(const ObjectEditorDocument &document)

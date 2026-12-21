@@ -16,6 +16,8 @@
 #ifndef OHOS_OBJECT_EDITOR_BMS_UTILS_H
 #define OHOS_OBJECT_EDITOR_BMS_UTILS_H
 
+#include "ability_info.h"
+#include "bundle_mgr_interface.h"
 #include "want.h"
 
 namespace OHOS {

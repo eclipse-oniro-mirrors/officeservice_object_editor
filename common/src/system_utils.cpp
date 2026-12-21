@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -43,6 +44,19 @@ constexpr int32_t TIME_FORMAT_SIZE = 64;
 constexpr const char* FILE_MANAGER_AUTHORITY = "docs";
 constexpr const char* MEDIA_AUTHORITY = "media";
 constexpr const uint32_t MAX_READ_FILE_SIZE = 10 * 1024 * 1024;
+// UUID layout produced by ObjectEditorClient::GenRandomUuid: RFC 4122 version 4,
+// uppercase hex digits grouped 8-4-4-4-12 with dashes.
+constexpr size_t UUID_FORMAT_LENGTH = 36;
+constexpr size_t UUID_DASH_POSITION_1 = 8;
+constexpr size_t UUID_DASH_POSITION_2 = 13;
+constexpr size_t UUID_DASH_POSITION_3 = 18;
+constexpr size_t UUID_DASH_POSITION_4 = 23;
+constexpr size_t UUID_VERSION_POSITION = 14;
+constexpr size_t UUID_VARIANT_POSITION = 19;
+constexpr char UUID_VERSION_4_CHAR = '4';
+constexpr const char* UUID_VARIANT_CHARS = "89AB";
+constexpr const char* UUID_HEX_CHARS = "0123456789ABCDEF";
+constexpr const char* PARENT_DIR_COMPONENT = "..";
 } // namespace
 
 std::string GetRealPath(const std::string &path)
@@ -321,6 +335,15 @@ bool ValidateAndNormalizePath(const std::string &inputPath, std::string &canonic
         return false;
     }
     std::filesystem::path path(inputPath);
+    // Reject ".." components before any resolution: the allowed-directory anchor below
+    // is derived from the input itself, so once ".." is allowed to resolve the anchor
+    // is attacker-controlled and the prefix check cannot bound anything.
+    for (const auto &comp : path) {
+        if (comp == PARENT_DIR_COMPONENT) {
+            OBJECT_EDITOR_LOGE(ObjectEditorDomain::COMMON, "path contains parent-dir component");
+            return false;
+        }
+    }
     std::string directory = path.parent_path().string() + "/";
     std::string filenameTemp = path.filename().string();
     std::unique_ptr<char, decltype(&free)> canonicalDirPath(realpath(directory.c_str(), nullptr), &free);
@@ -333,8 +356,8 @@ bool ValidateAndNormalizePath(const std::string &inputPath, std::string &canonic
     if (finalPath != nullptr) {
         std::string finalStr(finalPath.get());
         std::string canonicalDirStr(canonicalDirPath.get());
-        // 验证最终路径仍以允许的目录为前缀
-        if (finalStr.find(canonicalDirStr) != 0) {
+        std::filesystem::path relPath = std::filesystem::path(finalStr).lexically_relative(canonicalDirStr);
+        if (relPath.empty() || *relPath.begin() == PARENT_DIR_COMPONENT) {
             OBJECT_EDITOR_LOGE(ObjectEditorDomain::COMMON, "path escaped sandbox");
             return false;
         }
@@ -342,6 +365,33 @@ bool ValidateAndNormalizePath(const std::string &inputPath, std::string &canonic
     }
     return true;
 }
+
+bool IsValidUuidFormat(const std::string &documentId)
+{
+    if (documentId.size() != UUID_FORMAT_LENGTH) {
+        return false;
+    }
+    for (size_t i = 0; i < documentId.size(); ++i) {
+        if (i == UUID_DASH_POSITION_1 || i == UUID_DASH_POSITION_2 ||
+            i == UUID_DASH_POSITION_3 || i == UUID_DASH_POSITION_4) {
+            continue;
+        }
+        // strchr also matches the terminating NUL of the literal, so reject NUL explicitly.
+        if (documentId[i] == '\0' || strchr(UUID_HEX_CHARS, documentId[i]) == nullptr) {
+            return false;
+        }
+    }
+    if (documentId[UUID_DASH_POSITION_1] != '-' || documentId[UUID_DASH_POSITION_2] != '-' ||
+        documentId[UUID_DASH_POSITION_3] != '-' || documentId[UUID_DASH_POSITION_4] != '-') {
+        return false;
+    }
+    if (documentId[UUID_VERSION_POSITION] != UUID_VERSION_4_CHAR) {
+        return false;
+    }
+    const char variantChar = documentId[UUID_VARIANT_POSITION];
+    return variantChar != '\0' && strchr(UUID_VARIANT_CHARS, variantChar) != nullptr;
+}
+
 
 std::string GetBundleName()
 {

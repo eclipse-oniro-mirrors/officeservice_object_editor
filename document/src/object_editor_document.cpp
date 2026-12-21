@@ -409,6 +409,16 @@ std::string GenerateTempPath(const std::string &targetPath, const std::string do
         return sandboxPath;
     }
     sandboxPath = fileDirPath + '/' + documentId;
+    // documentId arrives via IPC (Unmarshalling) and becomes a sandbox subdirectory
+    // name; validate the assembled path before any filesystem use to block traversal.
+    // Empty is rejected explicitly: ValidateAndNormalizePath tolerates a bare dir path.
+    std::string canonicalSandboxPath;
+    if (documentId.empty() ||
+        !SystemUtils::ValidateAndNormalizePath(sandboxPath, canonicalSandboxPath)) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "sandboxPath is invalid");
+        return "";
+    }
+    sandboxPath = canonicalSandboxPath;
     fs::path targetDirPath(sandboxPath);
     std::error_code ec;
     fs::create_directories(targetDirPath, ec);
@@ -874,6 +884,14 @@ ObjectEditorDocument *ObjectEditorDocument::Unmarshalling(Parcel &parcel)
     doc->operateType_ = static_cast<OperateType>(operateTypeValue);
     if (!parcel.ReadString(doc->documentId_)) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "read documentId failed");
+        delete doc;
+        return nullptr;
+    }
+    // documentId crosses the process boundary here and is later used as a sandbox
+    // subdirectory name (GenerateTempPath); reject anything that is not a
+    // GenRandomUuid-format UUID to block path traversal from a malicious caller.
+    if (!SystemUtils::IsValidUuidFormat(doc->documentId_)) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::DOCUMENT, "invalid documentId format");
         delete doc;
         return nullptr;
     }

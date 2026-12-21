@@ -19,6 +19,7 @@
 #include "configuration_utils.h"
 #include "connection_manager.h"
 #include "hilog_object_editor.h"
+#include "object_editor_extension_connect_stub.h"
 #include "object_editor_extension_context.h"
 #include "runtime.h"
 #include "system_ability_definition.h"
@@ -274,9 +275,19 @@ sptr<IRemoteObject> ObjectEditorExtension::OnConnect(const AAFwk::Want &want)
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "oeContext_ is nullptr");
     }
     Extension::OnConnect(want);
-    auto remoteObj = this;
+    // Hand out a dedicated forwarding stub, never `this`:
+    // the extension is owned by the runtime's shared_ptr chain, while
+    // the IPC stub follows the binder driver's RefBase strong-count
+    // lifecycle. Returning this would give the object two independent
+    // owners: the binder side deletes it (BR_RELEASE -> RefPtrCallback ->
+    // delete this) while the runtime still holds shared_ptr references, and
+    // the later final release deletes freed memory (double delete, cppcrash
+    // in ~ExtensionImpl). The stub keeps only a weak_ptr, so the extension
+    // dying first degrades to EXTENSION_NULL_POINTER instead of a UAF.
+    auto remoteObj = sptr<ObjectEditorExtensionConnectStub>::MakeSptr(
+        std::static_pointer_cast<ObjectEditorExtension>(shared_from_this()));
     if (remoteObj == nullptr) {
-        OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "remoteObj is null!");
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::EXTENSION, "failed to create connect stub");
         return nullptr;
     }
     return remoteObj;

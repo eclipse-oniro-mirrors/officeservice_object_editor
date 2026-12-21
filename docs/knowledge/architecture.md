@@ -22,7 +22,7 @@
 |---|---|---|
 | NDK（对外 C API） | `frameworks/ndk/src` | `object_editor_proxy_capi.cpp`、`object_editor_document_capi.cpp`、`object_editor_extension_capi.cpp`、错误码映射 `object_editor_native_common.cpp`；C 对象定义 `frameworks/ndk/include/native_object_editor_types.h` |
 | 客户端库 | `client/src` | `ObjectEditorClient`（单例：SA 代理缓存、回调注册表、临时文件）、`ObjectEditorManagerProxy`（9 命令 IPC）、`ObjectEditorClientCallback(Stub)`（4 命令回调分发）、`ObjectEditorExtensionDeathRecipient`、`ObjectEditorSADeathRecipient` |
-| Extension 运行时 | `frameworks/kits/extension/src` | `ObjectEditorExtension`（`ExtensionBase + ObjectEditorExtensionStub` 双继承）、`ObjectEditorExtensionContext`、`ObjectEditorExtensionModuleLoader`（type 511，dlopen 入口） |
+| Extension 运行时 | `frameworks/kits/extension/src` | `ObjectEditorExtension`（仅继承 `ExtensionBase`，`static_assert` 锁定禁止 RefBase 基类）、`ObjectEditorExtensionConnectStub`（OnConnect 交付的独立转发 stub，weak_ptr 转发）、`ObjectEditorExtensionContext`、`ObjectEditorExtensionModuleLoader`（type 511，dlopen 入口） |
 | Extension IPC 骨架 | `extension_ability/src` | `ObjectEditorExtensionStub`（进程内收 7 命令）、`ObjectEditorClientCallbackProxy`（反调客户端）——无自有 GN 目标，编入 `content_embed_extension` |
 | 文档引擎 | `document/src` | `StorageIO`（CFB 引擎，文件/内存双模式）、`Storage`/`Stream`（POLE 风格门面）、`DirTree`/`DirEntry`、`AllocTable`、`Header`、`ObjectEditorDocument`（Parcelable） |
 | 通用包兜底 | `package/src` | `ObjectEditorPackage`（客户端进程内 `IObjectEditorService` 本地实现）、`PackageData`（Ole10Native 解析/生成）、`FileWatcher`（inotify）——编入 `content_embed_client` |
@@ -72,6 +72,8 @@ Cli --> Doc
 会话链（StartWork）：`PrepareFiles`（沙箱临时目录 + 源文件拷贝/链接 + 空 snapshot + ole.bin）→ Manager IPC（document + 回调 binder）→ SA：权限/限流/DLP 前置 → 格式路由（默认应用→最新注册→diversion→PACKAGE）→ `GrantUriPermission`（客户端 URI → 目标 bundle 读写）→ `ConnectAbilityWithIndirectCallerInfo`（携带间接调用方身份）→ `OnAbilityConnectDone` → `Initial(document, clientCb, callerTokenId)` 传给 Extension → Extension 建 `ContentEmbed_Object` 并触发应用 `onObjectAttachFunc` → 客户端挂 Extension 死亡监听。Extension 侧 `Initial` 强校验调用方 `uid==OESA_UID(7061)`。
 
 编辑与快照：客户端 `DoEdit(documentId)` 直连 Extension → `onDoEditFunc` → 应用经 `ObjectEditorExtensionContext::StartAbility` 反向走 SA 的 `StartUIAbility`（want 的 bundleName 必须等于调用方 bundle）拉起 UIAbility；快照由应用 `SetSnapshot` 写 PNG 到授权路径，客户端 `GetSnapshot` 解码。
+
+StartUIAbility 安全约束：**双路径 + 补偿控制** 强制 OESA uid、extensionToken 必须解析为真实 CONTENT_EMBED 扩展、want bundle 匹配、**目标必须 UIAbility（PAGE 类型）**、**hostPid 必须前台**（防后台拉起+自动回前台）。
 
 回收链：正常停止 `StopWork` → SA `Close` → `DisconnectAbility`；异常：客户端死亡由 `ObjectEditorClientDeathRecipient` 触发 Stop；Extension 死亡由客户端死亡监听查停止原因（`SA_CLEAN_IDLE` 静默）后回调 `OnError`；空闲：每连接 20s 定时器（锁屏容忍一轮）探测编辑状态后停用；SA 自身 600s 无 IPC 且无连接则 `UnloadSystemAbility`。
 
@@ -138,3 +140,6 @@ Cli --> Doc
 - **退出语义边界**
   - **what**：`auto-restart=false`、`OnIdle()` 空实现；退出唯一生效机制是自管理定时器 `UnloadSystemAbility`。
   - **why**：进程崩溃后不自动重启是有意设计——依赖客户端下一次 `LoadSystemAbility`（5s 上限）按需恢复，避免空转。
+- **Extension 所有权单一化边界**
+  - **what**：extension 对象只由 runtime `shared_ptr` 链管理；交付的 IPC stub 是独立小对象 `ObjectEditorExtensionConnectStub`，两者仅以 `weak_ptr` 关联（见宪法 25）。
+  - **why**：binder driver 按 RefBase 强计数管理 stub（SA 释放代理 → `delete this`）；若 stub 即 extension 本体，"SA 连接销毁"与"ability 清理"两个异步事件会各自触发一次 delete——双重所有权 → `~ExtensionImpl` 最终 release 二次 delete 崩溃（faultlogger 实证）。

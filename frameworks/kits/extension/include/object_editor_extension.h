@@ -17,13 +17,16 @@
 #define OHOS_OBJECT_EDITOR_OBJECT_EDITOR_EXTENSION_H
 
 #include <atomic>
+#include <type_traits>
+#include "refbase.h"
 #include "extension_base.h"
 #include "object_editor_extension_context.h"
 #include "runtime.h"
 #include "native_object_editor_types.h"
 #include "display_manager.h"
 #include "system_ability_status_change_stub.h"
-#include "object_editor_extension_stub.h"
+#include "iobject_editor_client_callback.h"
+#include "object_editor_document.h"
 
 namespace OHOS {
 namespace AbilityRuntime {
@@ -32,8 +35,7 @@ using namespace OHOS::ObjectEditor;
 /**
  * @brief Basic ObjectEditor components.
  */
-class ObjectEditorExtension
-    : public ExtensionBase<ObjectEditorExtensionContext>, public ObjectEditorExtensionStub {
+class ObjectEditorExtension : public ExtensionBase<ObjectEditorExtensionContext> {
 public:
     ObjectEditorExtension() = default;
     virtual ~ObjectEditorExtension();
@@ -124,23 +126,23 @@ public:
 
     std::shared_ptr<struct ContentEmbed_ExtensionContext> GetCEContext() const;
 
-    ErrCode GetSnapshot(const std::string &documentId) override;
+    ErrCode GetSnapshot(const std::string &documentId);
 
-    ErrCode DoEdit(const std::string &documentId) override;
+    ErrCode DoEdit(const std::string &documentId);
 
-    ErrCode GetEditStatus(const std::string &documentId, bool *isEditing, bool *isModified) override;
+    ErrCode GetEditStatus(const std::string &documentId, bool *isEditing, bool *isModified);
 
-    ErrCode GetCapability(const std::string &documentId, uint32_t *bitmask) override;
+    ErrCode GetCapability(const std::string &documentId, uint32_t *bitmask);
 
-    ErrCode Close(const std::string &documentId, bool &isAllObjectsRemoved, uint32_t callerTokenId) override;
+    ErrCode Close(const std::string &documentId, bool &isAllObjectsRemoved, uint32_t callerTokenId);
 
-    ErrCode GetExtensionEditStatus(bool &isEditing) override;
+    ErrCode GetExtensionEditStatus(bool &isEditing);
 
     ErrCode Initial(std::unique_ptr<ObjectEditorDocument> document,
-        const sptr<IObjectEditorClientCallback> &clientCb, uint32_t callerTokenId) override;
+        const sptr<IObjectEditorClientCallback> &clientCb, uint32_t callerTokenId);
 
-    int32_t CallbackEnter([[maybe_unused]] uint32_t code) override;
-    int32_t CallbackExit([[maybe_unused]] uint32_t code, [[maybe_unused]] int32_t result) override;
+    int32_t CallbackEnter(uint32_t code);
+    int32_t CallbackExit(uint32_t code, int32_t result);
 protected:
     class ObjectEditorExtensionDisplayListener : public Rosen::DisplayManager::IDisplayListener {
     public:

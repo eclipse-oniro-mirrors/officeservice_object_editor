@@ -95,6 +95,10 @@ public:
         std::vector<std::unique_ptr<ObjectEditorFormat>> &formats) override;
     ErrCode StartUIAbility(const std::unique_ptr<AAFwk::Want> &want,
         sptr<IRemoteObject> extensionToken, int32_t clientPid) override;
+    // Whether the client process (extension host) is foreground, per AppMgr's
+    // process state. Used to gate the non-embedded StartUIAbility path the same
+    // way ValidateCaller gates the dedicated one (hostPid foreground).
+    static bool IsProcessForeground(int32_t clientPid);
     ErrCode QueryExtensionStopReason(const sptr<IRemoteObject> &oeExtensionRemoteObject,
         ExtensionStopReason &stopReason) override;
 
@@ -155,6 +159,11 @@ private:
     std::string GetCallerBundleName();
     bool CheckRateLimitAdvanced();
     bool LocaleIsValid(const std::string &locale);
+    // StartUIAbility split: validation + Want sanitization stay in StartUIAbility,
+    // LaunchUIAbility forwards the prepared Want to the (embedded dedicated
+    // entry point vs standalone plain StartAbility).
+    ErrCode LaunchUIAbility(const std::unique_ptr<AAFwk::Want> &want,
+        const sptr<IRemoteObject> &extensionToken, int32_t clientPid, bool isSameProc);
 
     ServiceRunningState state_ = ServiceRunningState::STATE_NOT_START;
     std::shared_mutex diversionMapMutex_;

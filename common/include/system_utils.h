@@ -186,6 +186,17 @@ bool GetIntByPrefix(const std::string &str, const std::string &prefix, int &num)
 bool ValidateAndNormalizePath(const std::string &path, std::string &canonicalFileName);
 
 /**
+ * @brief Checks whether a string matches the UUID format produced by GenRandomUuid.
+ * Accepts only RFC 4122 version 4 UUIDs in uppercase hex with the 8-4-4-4-12 dash layout
+ * (dashes at 0-based positions 8/13/18/23, version nibble '4' at position 14, variant
+ * nibble in {8, 9, A, B} at position 19). Any other character — including '/', '.',
+ * and NUL — is rejected, so an accepted value is always a single safe path component.
+ * @param documentId The string to check.
+ * @return True if the string matches the GenRandomUuid format, false otherwise.
+ */
+bool IsValidUuidFormat(const std::string &documentId);
+
+/**
  * @brief Gets the bundle name of the current application.
  * Retrieves the bundle name from the application context.
  * @return The bundle name string, or empty string if the application context is null.
