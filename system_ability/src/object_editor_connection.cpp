@@ -47,6 +47,11 @@ std::string& ObjectEditorConnection::GetClientBundleName()
     return clientBundleName_;
 }
 
+int32_t ObjectEditorConnection::GetClientPid() const
+{
+    return clientPid_;
+}
+
 bool ObjectEditorConnection::IsExtensionAbilityMatch(const std::string &moduleName,
     const std::string &abilityName)
 {
@@ -282,6 +287,12 @@ ObjectEditorManagerErrCode ObjectEditorConnection::DoConnect(
     extensionBundleName_ = bundleName;
     extensionAbilityName_ = abilityName;
     extensionModuleName_ = moduleName;
+    // Same critical section as the other extension fields: the pid the
+    // client presented when establishing this connection (the same value the
+    // Want param "clientPid" and IndirectCallerInfo carry). Reuse of an
+    // established connection never rewrites it, matching the extension side
+    // which only reads it on OnConnect.
+    clientPid_ = clientPid;
     remoteObject = extensionProxy_;
     return ObjectEditorManagerErrCode::SA_CONNECT_ABILITY_SUCCEED;
 }

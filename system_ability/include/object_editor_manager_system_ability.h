@@ -159,11 +159,16 @@ private:
     std::string GetCallerBundleName();
     bool CheckRateLimitAdvanced();
     bool LocaleIsValid(const std::string &locale);
-    // StartUIAbility split: validation + Want sanitization stay in StartUIAbility,
-    // LaunchUIAbility forwards the prepared Want to the (embedded dedicated
+    // StartUIAbility split: cheap want/caller-bundle checks stay inline, the
+    // caller-identity validation (token/pid + live connectionMap_ match) goes
+    // to CheckStartUIAbilityCaller, Want sanitization to SanitizeForwardedWant,
+    // and LaunchUIAbility forwards the prepared Want to the (embedded dedicated
     // entry point vs standalone plain StartAbility).
+    ErrCode CheckStartUIAbilityCaller(sptr<IRemoteObject> extensionToken,
+        const std::string &callerBundleName, int32_t clientPid);
+    void SanitizeForwardedWant(const std::unique_ptr<AAFwk::Want> &want);
     ErrCode LaunchUIAbility(const std::unique_ptr<AAFwk::Want> &want,
-        const sptr<IRemoteObject> &extensionToken, int32_t clientPid, bool isSameProc);
+        const sptr<IRemoteObject> &extensionToken, int32_t clientPid);
 
     ServiceRunningState state_ = ServiceRunningState::STATE_NOT_START;
     std::shared_mutex diversionMapMutex_;

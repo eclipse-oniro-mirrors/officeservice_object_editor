@@ -42,6 +42,7 @@ public:
     std::string& GetExtensionBundleName();
     void SetClientBundleName(const std::string &bundleName);
     std::string& GetClientBundleName();
+    int32_t GetClientPid() const;
     bool IsExtensionAbilityMatch(const std::string &moduleName, const std::string &abilityName);
 
 protected:
@@ -55,6 +56,7 @@ private:
     std::string extensionAbilityName_;
     std::string extensionModuleName_;
     std::string clientBundleName_;
+    int32_t clientPid_ = 0;
 
     sptr<IRemoteObject> extensionProxy_ = nullptr;
     std::mutex extensionProxyMutex_;
