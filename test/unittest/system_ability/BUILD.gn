@@ -51,7 +51,6 @@ ohos_unittest("object_editor_manager_stub_test") {
     "${object_editor_path}/resources/config/build:testcase_flags",
   ]
   deps = [
-    "${object_editor_path}/client:content_embed_client",
     "${object_editor_path}/system_ability:content_embed_service",
   ]
   external_deps = [

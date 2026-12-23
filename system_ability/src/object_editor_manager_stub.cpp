@@ -82,10 +82,6 @@ int32_t ObjectEditorManagerStub::HandleStartObjectEditorExtension(MessageParcel 
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "is in dlp");
         return ObjectEditorManagerErrCode::SA_ERR_IN_DLP_SANDBOX;
     }
-    if (!ObjectEditorConfig::GetInstance().IsSupportObjectEditor()) {
-        OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "not support");
-        return ObjectEditorManagerErrCode::SA_ERR_CAPABILITY_NOT_SUPPORT;
-    }
     std::unique_ptr<ObjectEditorDocument> document =
         std::unique_ptr<ObjectEditorDocument>(data.ReadParcelable<ObjectEditorDocument>());
     if (document == nullptr) {
@@ -275,6 +271,10 @@ int32_t ObjectEditorManagerStub::HandleStartUIAbility(MessageParcel &data, Messa
     if (ObjectEditorConfig::GetInstance().CheckCallerInDlpSandbox()) {
         OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "is in dlp");
         return ObjectEditorManagerErrCode::SA_ERR_IN_DLP_SANDBOX;
+    }
+    if (!ObjectEditorConfig::GetInstance().IsSupportObjectEditor()) {
+        OBJECT_EDITOR_LOGE(ObjectEditorDomain::SA, "not support");
+        return ObjectEditorManagerErrCode::SA_ERR_CAPABILITY_NOT_SUPPORT;
     }
     std::unique_ptr<AAFwk::Want> want = std::unique_ptr<AAFwk::Want>(data.ReadParcelable<AAFwk::Want>());
     if (!want) {

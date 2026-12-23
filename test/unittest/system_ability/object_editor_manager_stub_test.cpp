@@ -93,6 +93,9 @@ void ObjectEditorManagerStubTest::TearDownTestCase() {}
 
 void ObjectEditorManagerStubTest::SetUp()
 {
+    ObjectEditorConfig &config = ObjectEditorConfig::GetInstance();
+    config.isSupportObjectEditor_.isLoaded = true;
+    config.isSupportObjectEditor_.value = true;
     stub_ = sptr<MockObjectEditorManagerStub>::MakeSptr();
     ASSERT_NE(stub_, nullptr);
     stub_->error = ERR_OK;
@@ -102,9 +105,6 @@ void ObjectEditorManagerStubTest::SetUp()
     logMsg.clear();
     LOG_SetCallback(MyLogCallback);
     MockMessageParcel::ClearAllErrorFlag();
-    ObjectEditorConfig &config = ObjectEditorConfig::GetInstance();
-    config.isSupportObjectEditor_.isLoaded = true;
-    config.isSupportObjectEditor_.value = true;
 }
 
 void ObjectEditorManagerStubTest::TearDown() {}
